@@ -1,0 +1,153 @@
+{
+  "theme": "dark_mode_default",
+  "archetype": "Performance Pro + Vibrant Play (Adapated for Gamified Health)",
+  "instructions_to_main_agent": [
+    "Use React Native + Expo (SDK 54) built-in tools (StyleSheet, Reanimated) for UI development.",
+    "Implement a dark theme by default, with an optional light theme toggle.",
+    "Ensure all components follow optical alignment and generous spacing guidelines.",
+    "Build custom components with robust micro-animations (e.g., scale to 0.96 on press).",
+    "Use 'react-native-svg' and 'expo-linear-gradient' for complex color fills and the circular progress ring.",
+    "Add 'data-testid' to all interactive components for testability.",
+    "Implement the Nunito font from @expo-google-fonts/nunito."
+  ],
+  "colors": {
+    "dark": {
+      "background_main": "#0F172A",
+      "background_card": "#1E293B",
+      "border": "#334155",
+      "text_primary": "#F8FAFC",
+      "text_secondary": "#94A3B8"
+    },
+    "light": {
+      "background_main": "#F0FDF9",
+      "background_card": "#FFFFFF",
+      "border": "#E2E8F0",
+      "text_primary": "#0F172A",
+      "text_secondary": "#475569"
+    },
+    "brand": {
+      "primary": "#1D9E75",
+      "primary_cyan": "#00C9B1",
+      "secondary_blue": "#1A56DB",
+      "secondary_purple": "#7C3AED",
+      "highlight_gold": "#F59E0B",
+      "highlight_coral": "#F43F5E"
+    },
+    "progress_ring_gradient": [
+      "#F43F5E",
+      "#F59E0B",
+      "#1D9E75",
+      "#00C9B1"
+    ]
+  },
+  "typography": {
+    "fontFamily": "Nunito",
+    "weights": {
+      "regular": "400",
+      "semibold": "600",
+      "bold": "700",
+      "black": "900"
+    },
+    "sizes": {
+      "h1": { "fontSize": 36, "lineHeight": 44, "letterSpacing": -0.5 },
+      "h2": { "fontSize": 28, "lineHeight": 34, "letterSpacing": -0.3 },
+      "h3": { "fontSize": 22, "lineHeight": 28, "letterSpacing": 0 },
+      "body_large": { "fontSize": 18, "lineHeight": 26 },
+      "body": { "fontSize": 16, "lineHeight": 24 },
+      "label": { "fontSize": 12, "lineHeight": 16, "letterSpacing": 0.5, "textTransform": "uppercase" }
+    }
+  },
+  "spacing": {
+    "xs": 4,
+    "sm": 8,
+    "md": 16,
+    "lg": 24,
+    "xl": 32,
+    "2xl": 48,
+    "3xl": 64,
+    "screen_padding": 24
+  },
+  "components": {
+    "button": {
+      "borderRadius": 16,
+      "paddingVertical": 16,
+      "paddingHorizontal": 24,
+      "animation": {
+        "onPressScale": 0.96,
+        "easing": "ease-out"
+      },
+      "variants": {
+        "primary": {
+          "background": "gradient (primary to primary_cyan)",
+          "textColor": "#FFFFFF",
+          "fontWeight": "700"
+        }
+      }
+    },
+    "card": {
+      "borderRadius": 24,
+      "padding": 24,
+      "borderWidth": 1,
+      "shadow": {
+        "color": "#000000",
+        "opacity": 0.1,
+        "radius": 10,
+        "offset": { "width": 0, "height": 4 }
+      }
+    },
+    "progress_ring": {
+      "strokeWidth": 12,
+      "strokeLinecap": "round",
+      "animation": "smooth stroke-dashoffset transition"
+    },
+    "avatar": {
+      "states": {
+        "wilted": { "opacity": 0.6, "scale": 0.9, "color": "#1E293B" },
+        "normal": { "opacity": 1.0, "scale": 1.0, "color": "#1A56DB" },
+        "glowing": { "opacity": 1.0, "scale": 1.05, "shadowColor": "#00C9B1" },
+        "euphoric": { "opacity": 1.0, "scale": 1.1, "particleEffect": true }
+      }
+    }
+  },
+  "animations": {
+    "screen_transition": "fade and slide up from bottom",
+    "water_log": "splash effect with expanding waves",
+    "celebration": "confetti falling from top screen edge"
+  },
+  "media": {
+    "mascot_avatar": [
+      {
+        "url": "https://images.unsplash.com/photo-1571562178225-3c5e1243d2bf?crop=entropy&cs=srgb&fm=jpg&ixid=M3w3NTY2NjZ8MHwxfHNlYXJjaHwzfHx3YXRlciUyMGRyb3AlMjBjaGFyYWN0ZXJ8ZW58MHx8fHwxNzc4MTAxNDQ5fDA&ixlib=rb-4.1.0&q=85",
+        "category": "mascot_normal",
+        "description": "Water droplet character placeholder"
+      },
+      {
+        "url": "https://images.unsplash.com/photo-1660222412466-a5f54eb7202f?crop=entropy&cs=srgb&fm=jpg&ixid=M3w3NTY2NjZ8MHwxfHNlYXJjaHw0fHx3YXRlciUyMGRyb3AlMjBjaGFyYWN0ZXJ8ZW58MHx8fHwxNzc4MTAxNDQ5fDA&ixlib=rb-4.1.0&q=85",
+        "category": "mascot_wilted",
+        "description": "Water drop falling placeholder"
+      }
+    ],
+    "splash_effects": [
+      {
+        "url": "https://images.unsplash.com/photo-1498462440456-0dba182e775b?crop=entropy&cs=srgb&fm=jpg&ixid=M3w3NDQ2NDF8MHwxfHNlYXJjaHwxfHx3YXRlciUyMHNwbGFzaHxlbnwwfHx8fDE3NzgxMDE0NDl8MA&ixlib=rb-4.1.0&q=85",
+        "category": "water_splash_background",
+        "description": "Shallow focus water splash"
+      },
+      {
+        "url": "https://images.unsplash.com/photo-1637905351378-67232a5f0c9b?crop=entropy&cs=srgb&fm=jpg&ixid=M3w3NDQ2NDF8MHwxfHNlYXJjaHw0fHx3YXRlciUyMHNwbGFzaHxlbnwwfHx8fDE3NzgxMDE0NDl8MA&ixlib=rb-4.1.0&q=85",
+        "category": "water_log_effect",
+        "description": "Water splash around a bottle"
+      }
+    ]
+  },
+  "level_badges": [
+    { "level": 1, "name": "Semente", "icon": "🌱", "color": "#1D9E75" },
+    { "level": 2, "name": "Broto", "icon": "🌿", "color": "#1D9E75" },
+    { "level": 3, "name": "Riacho", "icon": "💧", "color": "#00C9B1" },
+    { "level": 4, "name": "Surfista", "icon": "🌊", "color": "#1A56DB" },
+    { "level": 5, "name": "Cristal", "icon": "💎", "color": "#7C3AED" },
+    { "level": 6, "name": "Maré Alta", "icon": "⚡", "color": "#F59E0B" },
+    { "level": 7, "name": "Tempestade", "icon": "⛈️", "color": "#F43F5E" },
+    { "level": 8, "name": "Oceano", "icon": "👑", "color": "#F59E0B" }
+  ]
+}
