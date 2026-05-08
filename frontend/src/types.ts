@@ -66,6 +66,80 @@ export function levelName(level: number) {
   return { name: "Oceano", icon: "👑" };
 }
 
+export type Mission = {
+  id: string;
+  mission_id: string;
+  title: string;
+  description: string;
+  type: "daily" | "weekly" | "special";
+  xp_reward: number;
+  icon: string;
+  completed: boolean;
+  progress: number;
+  current: number;
+  target: number;
+  completed_at: string | null;
+};
+
+export type Achievement = {
+  id: string;
+  title: string;
+  description: string;
+  xp_reward: number;
+  icon: string;
+  rarity: "common" | "rare" | "epic" | "legendary";
+  unlocked?: boolean;
+  unlocked_at?: string | null;
+};
+
+export type LeagueMember = {
+  user_id: string;
+  name: string;
+  username: string;
+  week_xp: number;
+  is_you: boolean;
+  position: number;
+};
+
+export type LeagueData = {
+  league_name: string;
+  icon: string;
+  week_start: string;
+  days_left: number;
+  user_position: number | null;
+  zone: "promote" | "stay" | "demote";
+  members: LeagueMember[];
+};
+
+export type StreakRisk = {
+  at_risk: boolean;
+  current_streak: number;
+  remaining_ml: number;
+  hours_left: number;
+};
+
+export type WaterLogResult = {
+  user: User;
+  xp_gained: number;
+  base_xp: number;
+  mission_xp: number;
+  achievement_xp: number;
+  leveled_up: boolean;
+  old_level: number;
+  new_level: number;
+  level_name: { name: string; icon: string };
+  goal_reached: boolean;
+  completed_missions: { id: string; title: string; xp_reward: number; icon: string }[];
+  new_achievements: Achievement[];
+};
+
+export const RARITY_COLORS: Record<string, string> = {
+  common: "#94A3B8",
+  rare: "#1A56DB",
+  epic: "#7C3AED",
+  legendary: "#F59E0B",
+};
+
 export function greeting() {
   const h = new Date().getHours();
   if (h < 12) return { text: "Bom dia", emoji: "☀️" };

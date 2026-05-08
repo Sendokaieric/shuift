@@ -19,9 +19,10 @@ import { LinearGradient } from "expo-linear-gradient";
 import { useFocusEffect } from "expo-router";
 import { useAuth } from "../../src/AuthContext";
 import { useTheme } from "../../src/ThemeContext";
+import { useRewards } from "../../src/RewardsContext";
 import { api } from "../../src/api";
 import { FONTS } from "../../src/theme";
-import { greeting, levelName, type TodayResponse, type LevelInfo, type User } from "../../src/types";
+import { greeting, levelName, type TodayResponse, type LevelInfo, type User, type Mission, type StreakRisk, type WaterLogResult } from "../../src/types";
 import ProgressRing from "../../src/components/ProgressRing";
 import WaterDropAvatar from "../../src/components/WaterDropAvatar";
 import GradientButton from "../../src/components/GradientButton";
@@ -41,8 +42,11 @@ function formatTime(iso: string) {
 export default function Home() {
   const { c } = useTheme();
   const { user, setUser } = useAuth();
+  const { queueAchievement, queueLevelUp, fetchPendingAchievements } = useRewards();
   const [today, setToday] = useState<TodayResponse | null>(null);
   const [levelInfo, setLevelInfo] = useState<LevelInfo | null>(null);
+  const [featured, setFeatured] = useState<Mission | null>(null);
+  const [streakRisk, setStreakRisk] = useState<StreakRisk | null>(null);
   const [sheetOpen, setSheetOpen] = useState(false);
   const [customAmount, setCustomAmount] = useState("");
   const [floatingXP, setFloatingXP] = useState<string | null>(null);
@@ -51,12 +55,16 @@ export default function Home() {
 
   const load = useCallback(async () => {
     try {
-      const [t, lvl] = await Promise.all([
+      const [t, lvl, feat, risk] = await Promise.all([
         api<TodayResponse>("/water/today"),
         api<LevelInfo>("/users/level-info"),
+        api<{ mission: Mission | null }>("/missions/featured"),
+        api<StreakRisk>("/streak/risk"),
       ]);
       setToday(t);
       setLevelInfo(lvl);
+      setFeatured(feat.mission);
+      setStreakRisk(risk);
     } catch (e) {
       // ignore
     }
@@ -65,7 +73,8 @@ export default function Home() {
   useFocusEffect(
     useCallback(() => {
       load();
-    }, [load]),
+      fetchPendingAchievements();
+    }, [load, fetchPendingAchievements]),
   );
 
   useEffect(() => {
@@ -82,7 +91,7 @@ export default function Home() {
     if (!ml || ml <= 0) return;
     setLoading(true);
     try {
-      const res = await api<{ user: User; xp_gained: number; goal_reached: boolean; leveled_up: boolean }>(
+      const res = await api<WaterLogResult>(
         "/water/log",
         { method: "POST", body: { amount_ml: ml } },
       );
@@ -94,8 +103,17 @@ export default function Home() {
       setSheetOpen(false);
       setCustomAmount("");
       await load();
+      // Trigger reward modals
+      if (res.leveled_up) {
+        queueLevelUp(res.new_level);
+      }
+      if (res.new_achievements && res.new_achievements.length > 0) {
+        res.new_achievements.forEach((a) => queueAchievement(a));
+        // mark seen on backend
+        api("/achievements/seen", { method: "POST" }).catch(() => {});
+      }
     } catch (e: any) {
-      // silent fail in UI for now
+      // silent fail
     } finally {
       setLoading(false);
     }
@@ -168,6 +186,58 @@ export default function Home() {
         {percent >= 100 ? (
           <View style={[styles.metBadge, { backgroundColor: c.brand.gold }]} testID="goal-met-badge">
             <Text style={styles.metBadgeText}>META BATIDA! 🎉</Text>
+          </View>
+        ) : null}
+
+        {/* Streak at risk banner */}
+        {streakRisk?.at_risk ? (
+          <View
+            testID="streak-risk-banner"
+            style={[styles.streakBanner, { backgroundColor: c.brand.coral }]}
+          >
+            <Ionicons name="warning" size={20} color="#fff" />
+            <View style={{ flex: 1 }}>
+              <Text style={styles.streakBannerTitle}>
+                ⚠️ Seu streak de {streakRisk.current_streak} dias vai acabar em {streakRisk.hours_left.toFixed(1)}h!
+              </Text>
+              <Text style={styles.streakBannerSub}>
+                Beba mais {streakRisk.remaining_ml}ml
+              </Text>
+            </View>
+            <TouchableOpacity
+              testID="streak-quick-log"
+              onPress={() => setSheetOpen(true)}
+              style={styles.streakBtn}
+            >
+              <Text style={styles.streakBtnText}>+ 💧</Text>
+            </TouchableOpacity>
+          </View>
+        ) : null}
+
+        {/* Featured Mission */}
+        {featured ? (
+          <View
+            testID="featured-mission"
+            style={[styles.featCard, { backgroundColor: c.card, borderColor: c.brand.cyan }]}
+          >
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.featLabel, { color: c.brand.cyan }]}>MISSÃO EM DESTAQUE</Text>
+              <Text style={[styles.featTitle, { color: c.text }]}>{featured.title}</Text>
+              <View style={[styles.featBar, { backgroundColor: c.border }]}>
+                <View
+                  style={[
+                    styles.featFill,
+                    {
+                      width: `${Math.min(100, featured.progress * 100)}%`,
+                      backgroundColor: c.brand.cyan,
+                    },
+                  ]}
+                />
+              </View>
+              <Text style={[styles.featProg, { color: c.textMuted }]}>
+                {featured.current}/{featured.target} • +{featured.xp_reward} XP
+              </Text>
+            </View>
           </View>
         ) : null}
 
@@ -309,6 +379,37 @@ const styles = StyleSheet.create({
     borderRadius: 999,
   },
   metBadgeText: { color: "#fff", fontFamily: FONTS.black, letterSpacing: 0.5 },
+  streakBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    padding: 14,
+    borderRadius: 14,
+    marginTop: 16,
+  },
+  streakBannerTitle: { color: "#fff", fontFamily: FONTS.bold, fontSize: 13 },
+  streakBannerSub: { color: "rgba(255,255,255,0.95)", fontFamily: FONTS.semibold, fontSize: 12, marginTop: 2 },
+  streakBtn: {
+    backgroundColor: "rgba(255,255,255,0.95)",
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 999,
+  },
+  streakBtnText: { color: "#F43F5E", fontFamily: FONTS.black, fontSize: 14 },
+  featCard: {
+    flexDirection: "row",
+    alignItems: "center",
+    borderWidth: 2,
+    borderRadius: 16,
+    padding: 14,
+    marginTop: 16,
+    gap: 12,
+  },
+  featLabel: { fontSize: 10, fontFamily: FONTS.black, letterSpacing: 1.5 },
+  featTitle: { fontSize: 16, fontFamily: FONTS.bold, marginTop: 2 },
+  featBar: { height: 6, borderRadius: 3, marginTop: 8, overflow: "hidden" },
+  featFill: { height: "100%", borderRadius: 3 },
+  featProg: { fontSize: 11, fontFamily: FONTS.semibold, marginTop: 4 },
   stats: { flexDirection: "row", gap: 10, marginTop: 24 },
   statCard: {
     flex: 1,

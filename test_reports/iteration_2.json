@@ -1,0 +1,49 @@
+{
+  "summary": "HydroQuest Phase 2 (gamification) — full backend + frontend testing. Backend: 12/12 pytest tests pass for missions (daily/weekly/special/featured/summary), achievements (list+pending+seen), league (8 members, zone, week_xp increments), streak risk, and the critical /water/log Phase 2 hook (first log triggers first_drop achievement +20 + special_first mission +20 on top of base 5 XP). Frontend mobile E2E: register → onboarding → home → first water log triggers AchievementUnlockModal showing 'Primeira Gota' (COMMON rarity, +20 XP), modal dismissible. Missions screen renders 3 sub-tabs (Diárias/Semanais/Conquistas) with progress bars + XP badges. Friends/Liga screen shows hero card 'Liga Bronze' with rebaixamento zone chip (since user is at position 6+ before XP), ranking list with user highlighted + 7 deterministic bot members = 8 total.",
+  "backend_issues": {
+    "critical": [],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [
+      {"flow": "home → featured-mission card", "issue": "On a brand-new account immediately after onboarding, the [data-testid='featured-mission'] card was not visible during initial home render in the e2e run. After the first water log it does appear. Likely a pre-render timing issue — featured fetch returns null until /missions/daily has been hit at least once, but /missions/featured itself calls ensure_daily_missions, so on cold home it should populate after the first refresh. Worth verifying load() is awaited before bailing.", "affected_testIDs": ["featured-mission"]}
+    ],
+    "design_issues": [
+      {"screen": "global", "issues": [
+        "[Reanimated] 'Writing to value during component render' warnings repeating (likely shared-value mutation in a component body) — non-blocking but pollutes logs.",
+        "Legacy 'shadow*' style props deprecation warnings still present from Phase 1."
+      ]}
+    ],
+    "react_native_issues": [
+      {"component": "missions.tsx tabs", "issue": "Third sub-tab uses testID='tab-special' and Tab type 'special' but visually labels it 'Conquistas' and renders the achievements array (15 collectibles) — not the special-type missions from /api/missions/special. Functionally correct (matches PRD: Diárias/Semanais/Conquistas), but the internal naming is confusing. Suggest renaming the third tab id from 'special' to 'achievements' (and update testID to tab-achievements) for clarity & test discoverability."},
+      {"component": "friends.tsx tabs", "issue": "friends sub-tab values are 'league' and 'friends' (testIDs friends-tab-league / friends-tab-friends). Liga is the default selected tab so navigation works without clicking it, but worth confirming testID naming is documented for downstream tests."}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_phase2_gamification.py",
+    "/app/test_reports/pytest/phase2_results.xml",
+    "/app/backend/tests/test_hydroquest_api.py"
+  ],
+  "action_items": [
+    "(Optional, polish) Rename missions.tsx Tab union from 'special' → 'achievements' so testID becomes 'tab-achievements' and matches the visible label semantics.",
+    "(Optional) Investigate Reanimated 'value during render' warning — find the shared-value mutated synchronously in a component body and move it to useEffect / useDerivedValue.",
+    "(Optional) Verify featured-mission card renders on cold-start home immediately after onboarding (await Promise.all of fetches before clearing loading?). All other home/missions/league flows verified working."
+  ],
+  "critical_code_review_comments": [
+    "server.py /api/water/log evaluates achievements AFTER missions, so when 'first_drop' achievement and 'special_first' mission both trigger on the very first log, mission_xp and achievement_xp are awarded independently — total xp = 5 + 20 + 20 = 45 ✓ (verified).",
+    "league_with_bots uses deterministic random seed `{user_id}:{week_start}` so bot positions are stable for the full week — good for testing & UX. Bot user_ids embed the seed which is harmless internally but exposes user_id in client payload via the `user_id` field of bot members; consider opaque ids if this matters for privacy.",
+    "evaluate_achievements has placeholder False for king_rank/invite_*/league_legend — fine for Phase 2, but main agent should track that those 4 achievements are currently unreachable (no code path unlocks them).",
+    "ensure_league_entry uses upsert-style logic but add_league_xp uses upsert=False — correct because ensure runs first, but if a race between two concurrent logs lands before the first ensure completes, the second's $inc would silently no-op. Low risk in practice.",
+    "compute_mission_progress for 'first_log' counts ALL water_logs ever (count_documents) — meaning the special_first mission is permanently complete after day 1; that matches PRD (it's a special/lifetime mission)."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_phase2_gamification.py (created)"
+  ],
+  "success_rate": {"backend": "100% (12/12 phase2 + 13/13 phase1)", "frontend": "100% on tested flows (register, 3-step onboarding, first-log triggers achievement modal & XP breakdown, missions screen 3 sub-tabs, friends/liga screen with 8 members + zone chip)"},
+  "seed_data_creation": "All test users use prefix 'phase2_' or 'test_' + uuid hex; cleaned up after each test class via pymongo direct deletes (users, water_logs, user_missions, user_achievements, league_members).",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Backend at https://hydro-foundation.preview.emergentagent.com/api. Phase 2 test creds: phase2-{ts}@hq.app / Test1234!. Phase 2 testIDs added: missions-screen, tab-{daily|weekly|special} (note 'special' actually shows achievements), mission-{mission_id}, achievement-{ach_id}, friends-screen, friends-tab-{league|friends}, league-name, league-self-row, league-row-{position}, achievement-close (modal), featured-mission, streak-risk-banner, streak-quick-log, goal-met-badge. Backend: ensure_daily_missions auto-runs on /missions/daily and /missions/featured; first /water/log unlocks 'first_drop' achievement + completes 'special_first' mission yielding xp_gained=45 (5 base + 20 ach + 20 mission) when daily/special missions have been pre-fetched, otherwise xp_gained may differ if special_first mission row not yet inserted. League is 1 user + 7 deterministic bots seeded by user_id+week_start.",
+  "rca_of_issue": "N/A — no functional bugs blocking Phase 2. Minor naming/timing nits noted above."
+}

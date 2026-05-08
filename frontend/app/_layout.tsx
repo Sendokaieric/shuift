@@ -12,6 +12,7 @@ import { StatusBar } from "expo-status-bar";
 import { View, ActivityIndicator, StyleSheet } from "react-native";
 import { AuthProvider } from "../src/AuthContext";
 import { ThemeProvider, useTheme } from "../src/ThemeContext";
+import { RewardsProvider } from "../src/RewardsContext";
 
 function RootStack() {
   const { c, mode } = useTheme();
@@ -42,7 +43,9 @@ export default function RootLayout() {
     <GestureHandlerRootView style={{ flex: 1 }}>
       <ThemeProvider>
         <AuthProvider>
-          <RootStack />
+          <RewardsProvider>
+            <RootStack />
+          </RewardsProvider>
         </AuthProvider>
       </ThemeProvider>
     </GestureHandlerRootView>
