@@ -13,11 +13,13 @@ import jwt
 from datetime import datetime, timedelta, timezone
 from typing import Optional, List
 
-from fastapi import FastAPI, APIRouter, HTTPException, Depends, Request
+from fastapi import FastAPI, APIRouter, HTTPException, Depends, Request, WebSocket, WebSocketDisconnect, Query
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 from pydantic import BaseModel, Field, EmailStr
+import asyncio
+import httpx
 
 # ---------- Config ----------
 MONGO_URL = os.environ["MONGO_URL"]
@@ -808,6 +810,21 @@ async def log_water(payload: WaterLogIn, user: dict = Depends(get_current_user))
     leveled_up = new_level > old_level
     total_xp_gained = xp_gained + mission_xp + ach_xp
 
+    # Phase 3: update active duels and broadcast ranking changes
+    await add_ml_to_duels(user["id"], payload.amount_ml)
+    await broadcast_ranking_update(user["id"])
+    # Notify level up to friends if leveled up
+    if leveled_up:
+        friend_ids = await get_accepted_friend_ids(user["id"])
+        for fid in friend_ids:
+            asyncio.create_task(create_notification(
+                fid, "friend_levelup",
+                f"🎉 {user['name']} subiu de nível!",
+                f"Agora é Nível {new_level} — {level_name(new_level)['name']} {level_name(new_level)['icon']}",
+                {"friend_id": user["id"], "level": new_level},
+                push=False,
+            ))
+
     return {
         "log": {"id": log_id, "amount_ml": payload.amount_ml, "logged_at": now},
         "user": serialize_user(user),
@@ -1043,6 +1060,636 @@ async def streak_risk(user: dict = Depends(get_current_user)):
 
 
 # ---------- App Setup ----------
+# ===== Phase 3: Connection Manager (WebSockets) =====
+class ConnectionManager:
+    def __init__(self):
+        self.active: dict[str, list[WebSocket]] = {}
+
+    async def connect(self, user_id: str, ws: WebSocket):
+        await ws.accept()
+        self.active.setdefault(user_id, []).append(ws)
+
+    def disconnect(self, user_id: str, ws: WebSocket):
+        if user_id in self.active:
+            try:
+                self.active[user_id].remove(ws)
+            except ValueError:
+                pass
+            if not self.active[user_id]:
+                del self.active[user_id]
+
+    async def send_to_user(self, user_id: str, payload: dict):
+        for ws in list(self.active.get(user_id, [])):
+            try:
+                await ws.send_json(payload)
+            except Exception:
+                self.disconnect(user_id, ws)
+
+
+manager = ConnectionManager()
+
+
+# ===== Phase 3: Push helper =====
+async def send_expo_push(token: str, title: str, body: str, data: dict = None):
+    if not token or not token.startswith("ExponentPushToken"):
+        return
+    payload = {"to": token, "sound": "default", "title": title, "body": body, "data": data or {}}
+    try:
+        async with httpx.AsyncClient(timeout=10) as cx:
+            await cx.post("https://exp.host/--/api/v2/push/send", json=payload)
+    except Exception as e:
+        logger.warning(f"push failed: {e}")
+
+
+# ===== Phase 3: Notifications =====
+async def create_notification(user_id: str, ntype: str, title: str, body: str, data: dict = None, push: bool = True):
+    notif = {
+        "id": str(uuid.uuid4()),
+        "user_id": user_id,
+        "type": ntype,
+        "title": title,
+        "body": body,
+        "data": data or {},
+        "read": False,
+        "created_at": datetime.now(timezone.utc),
+    }
+    await db.notifications.insert_one(notif)
+    notif_clean = {**notif, "created_at": notif["created_at"].isoformat()}
+    notif_clean.pop("_id", None)
+    await manager.send_to_user(user_id, {"event": "notification", "data": notif_clean})
+    if push:
+        tok_doc = await db.push_tokens.find_one({"user_id": user_id}, {"_id": 0})
+        if tok_doc and tok_doc.get("token"):
+            asyncio.create_task(send_expo_push(tok_doc["token"], title, body, {"type": ntype, **(data or {})}))
+    return notif
+
+
+# ===== Phase 3: Friendship helpers =====
+async def get_accepted_friend_ids(user_id: str) -> list:
+    cursor = db.friendships.find(
+        {"$or": [{"requester_id": user_id}, {"receiver_id": user_id}], "status": "accepted"},
+        {"_id": 0},
+    )
+    rows = await cursor.to_list(length=500)
+    ids = []
+    for r in rows:
+        ids.append(r["receiver_id"] if r["requester_id"] == user_id else r["requester_id"])
+    return ids
+
+
+async def serialize_friend_user(u: dict, percent: int = 0, total_ml: int = 0):
+    return {
+        "id": u["id"],
+        "name": u["name"],
+        "username": u["username"],
+        "level": u.get("level", 1),
+        "xp_total": u.get("xp_total", 0),
+        "current_streak": u.get("current_streak", 0),
+        "avatar_id": u.get("avatar_id", "drop"),
+        "daily_goal_ml": u.get("daily_goal_ml", 2000),
+        "percent": percent,
+        "total_ml": total_ml,
+    }
+
+
+# ===== Phase 3: Duel helpers =====
+async def get_active_duels_for_user(user_id: str):
+    return await db.duels.find(
+        {"$or": [{"challenger_id": user_id}, {"opponent_id": user_id}], "status": "active"},
+        {"_id": 0},
+    ).to_list(length=20)
+
+
+async def add_ml_to_duels(user_id: str, ml: int):
+    duels = await get_active_duels_for_user(user_id)
+    now = datetime.now(timezone.utc)
+    for d in duels:
+        # Auto-finalize if past ends_at
+        ends = d.get("ends_at")
+        if ends and isinstance(ends, datetime) and ends.tzinfo is None:
+            ends = ends.replace(tzinfo=timezone.utc)
+        if ends and ends <= now:
+            await finalize_duel(d["id"])
+            continue
+        field = "challenger_ml" if d["challenger_id"] == user_id else "opponent_ml"
+        await db.duels.update_one({"id": d["id"]}, {"$inc": {field: ml}})
+        # Broadcast updated duel to both
+        updated = await db.duels.find_one({"id": d["id"]}, {"_id": 0})
+        if updated:
+            updated_clean = serialize_duel(updated)
+            await manager.send_to_user(d["challenger_id"], {"event": "duel_update", "data": updated_clean})
+            await manager.send_to_user(d["opponent_id"], {"event": "duel_update", "data": updated_clean})
+
+
+async def finalize_duel(duel_id: str):
+    d = await db.duels.find_one({"id": duel_id, "status": "active"}, {"_id": 0})
+    if not d:
+        return
+    cml = d.get("challenger_ml", 0)
+    oml = d.get("opponent_ml", 0)
+    winner_id = None
+    if cml > oml:
+        winner_id = d["challenger_id"]
+    elif oml > cml:
+        winner_id = d["opponent_id"]
+    await db.duels.update_one({"id": duel_id}, {"$set": {"status": "finished", "winner_id": winner_id}})
+    # Award XP to winner
+    if winner_id:
+        await db.users.update_one({"id": winner_id}, {"$inc": {"xp_total": 150}})
+        # recompute level
+        u = await db.users.find_one({"id": winner_id}, {"_id": 0})
+        if u:
+            await db.users.update_one({"id": winner_id}, {"$set": {"level": level_from_xp(u["xp_total"])}})
+        loser_id = d["opponent_id"] if winner_id == d["challenger_id"] else d["challenger_id"]
+        winner = await db.users.find_one({"id": winner_id}, {"_id": 0})
+        loser = await db.users.find_one({"id": loser_id}, {"_id": 0})
+        await create_notification(
+            winner_id, "duel_won",
+            f"🏆 Você venceu o duelo!",
+            f"Vitória contra {loser['name'] if loser else 'oponente'}: {max(cml,oml)}ml × {min(cml,oml)}ml. +150 XP",
+            {"duel_id": duel_id},
+        )
+        await create_notification(
+            loser_id, "duel_lost",
+            f"😅 Você perdeu o duelo",
+            f"{winner['name'] if winner else 'Oponente'} venceu por {max(cml,oml)}ml × {min(cml,oml)}ml. Bora de revanche?",
+            {"duel_id": duel_id},
+        )
+    else:
+        # Tie
+        for uid in [d["challenger_id"], d["opponent_id"]]:
+            await create_notification(uid, "duel_tie", "🤝 Empate técnico!", "O duelo terminou empatado.", {"duel_id": duel_id})
+
+
+def serialize_duel(d: dict) -> dict:
+    return {
+        "id": d["id"],
+        "challenger_id": d["challenger_id"],
+        "opponent_id": d["opponent_id"],
+        "status": d["status"],
+        "duration_hours": d.get("duration_hours", 24),
+        "challenger_ml": d.get("challenger_ml", 0),
+        "opponent_ml": d.get("opponent_ml", 0),
+        "winner_id": d.get("winner_id"),
+        "started_at": d.get("started_at").isoformat() if d.get("started_at") else None,
+        "ends_at": d.get("ends_at").isoformat() if d.get("ends_at") else None,
+        "created_at": d.get("created_at").isoformat() if d.get("created_at") else None,
+    }
+
+
+# ===== Phase 3: Ranking helpers =====
+async def compute_ranking(user_ids: list, period: str):
+    """period: today|week|alltime — returns list of {user_id, total_ml}"""
+    now = datetime.now(timezone.utc)
+    match = {"user_id": {"$in": user_ids}}
+    if period == "today":
+        start = datetime.combine(now.date(), datetime.min.time(), tzinfo=timezone.utc)
+        match["logged_at"] = {"$gte": start, "$lt": start + timedelta(days=1)}
+    elif period == "week":
+        match["logged_at"] = {"$gte": now - timedelta(days=7)}
+    pipeline = [
+        {"$match": match},
+        {"$group": {"_id": "$user_id", "total": {"$sum": "$amount_ml"}}},
+    ]
+    rows = await db.water_logs.aggregate(pipeline).to_list(length=1000)
+    return {r["_id"]: r["total"] for r in rows}
+
+
+async def broadcast_ranking_update(user_id: str):
+    """When user logs water, notify all friends to refresh their rankings."""
+    friend_ids = await get_accepted_friend_ids(user_id)
+    for fid in friend_ids:
+        await manager.send_to_user(fid, {"event": "ranking_update", "data": {"by": user_id}})
+
+
+# ---------- Phase 3 Models ----------
+class FriendRequestIn(BaseModel):
+    username: str = Field(min_length=3, max_length=80)
+
+
+class DuelCreateIn(BaseModel):
+    opponent_id: str
+    duration_hours: int = Field(default=24, ge=1, le=168)
+
+
+class PokeIn(BaseModel):
+    type: str = Field(default="poke", pattern="^(poke|cheer|trash_talk)$")
+
+
+class PushTokenIn(BaseModel):
+    token: str
+
+
+# ---------- Phase 3 Routes ----------
+# ----- Friends -----
+@api.get("/friends/search")
+async def friends_search(q: str = "", user: dict = Depends(get_current_user)):
+    q = q.strip().lower()
+    if len(q) < 2:
+        return {"results": []}
+    cursor = db.users.find(
+        {"username": {"$regex": q.replace("@", ""), "$options": "i"}, "id": {"$ne": user["id"]}},
+        {"_id": 0, "id": 1, "name": 1, "username": 1, "level": 1, "avatar_id": 1},
+    ).limit(10)
+    rows = await cursor.to_list(length=10)
+    return {"results": rows}
+
+
+@api.post("/friends/request")
+async def friends_request(payload: FriendRequestIn, user: dict = Depends(get_current_user)):
+    target_username = payload.username.lstrip("@").strip()
+    target = await db.users.find_one({"username": {"$regex": f"^{target_username}$", "$options": "i"}}, {"_id": 0})
+    if not target:
+        raise HTTPException(status_code=404, detail="Usuário não encontrado")
+    if target["id"] == user["id"]:
+        raise HTTPException(status_code=400, detail="Você não pode adicionar a si mesmo")
+    # Check existing
+    existing = await db.friendships.find_one({
+        "$or": [
+            {"requester_id": user["id"], "receiver_id": target["id"]},
+            {"requester_id": target["id"], "receiver_id": user["id"]},
+        ]
+    }, {"_id": 0})
+    if existing:
+        if existing["status"] == "accepted":
+            raise HTTPException(status_code=400, detail="Vocês já são amigos")
+        if existing["status"] == "pending":
+            raise HTTPException(status_code=400, detail="Pedido já enviado ou pendente")
+    fid = str(uuid.uuid4())
+    await db.friendships.insert_one({
+        "id": fid,
+        "requester_id": user["id"],
+        "receiver_id": target["id"],
+        "status": "pending",
+        "created_at": datetime.now(timezone.utc),
+    })
+    await create_notification(
+        target["id"], "friend_request",
+        f"🤝 {user['name']} quer ser seu amigo",
+        f"@{user['username']} enviou um pedido de amizade",
+        {"friendship_id": fid, "from_user_id": user["id"]},
+    )
+    return {"ok": True, "friendship_id": fid}
+
+
+@api.get("/friends/pending")
+async def friends_pending(user: dict = Depends(get_current_user)):
+    cursor = db.friendships.find({"receiver_id": user["id"], "status": "pending"}, {"_id": 0})
+    rows = await cursor.to_list(length=100)
+    out = []
+    for r in rows:
+        u = await db.users.find_one({"id": r["requester_id"]}, {"_id": 0})
+        if u:
+            out.append({
+                "friendship_id": r["id"],
+                "user": {"id": u["id"], "name": u["name"], "username": u["username"], "level": u.get("level", 1), "avatar_id": u.get("avatar_id", "drop")},
+                "created_at": r["created_at"].isoformat(),
+            })
+    return {"pending": out}
+
+
+@api.post("/friends/{friendship_id}/accept")
+async def friends_accept(friendship_id: str, user: dict = Depends(get_current_user)):
+    f = await db.friendships.find_one({"id": friendship_id, "receiver_id": user["id"], "status": "pending"}, {"_id": 0})
+    if not f:
+        raise HTTPException(status_code=404, detail="Pedido não encontrado")
+    await db.friendships.update_one({"id": friendship_id}, {"$set": {"status": "accepted"}})
+    requester = await db.users.find_one({"id": f["requester_id"]}, {"_id": 0})
+    if requester:
+        await create_notification(
+            f["requester_id"], "friend_accepted",
+            f"✅ {user['name']} aceitou seu pedido",
+            "Vocês agora são amigos!",
+            {"friend_id": user["id"]},
+        )
+    return {"ok": True}
+
+
+@api.post("/friends/{friendship_id}/decline")
+async def friends_decline(friendship_id: str, user: dict = Depends(get_current_user)):
+    res = await db.friendships.delete_one({"id": friendship_id, "receiver_id": user["id"], "status": "pending"})
+    if res.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Pedido não encontrado")
+    return {"ok": True}
+
+
+@api.delete("/friends/{friend_id}")
+async def friends_remove(friend_id: str, user: dict = Depends(get_current_user)):
+    await db.friendships.delete_many({
+        "$or": [
+            {"requester_id": user["id"], "receiver_id": friend_id},
+            {"requester_id": friend_id, "receiver_id": user["id"]},
+        ]
+    })
+    return {"ok": True}
+
+
+@api.get("/friends")
+async def friends_list(user: dict = Depends(get_current_user)):
+    fids = await get_accepted_friend_ids(user["id"])
+    if not fids:
+        return {"friends": []}
+    cursor = db.users.find({"id": {"$in": fids}}, {"_id": 0})
+    rows = await cursor.to_list(length=500)
+    return {"friends": [await serialize_friend_user(u) for u in rows]}
+
+
+# ----- Ranking -----
+@api.get("/ranking")
+async def ranking(period: str = "today", user: dict = Depends(get_current_user)):
+    if period not in ("today", "week", "alltime"):
+        raise HTTPException(status_code=400, detail="period inválido")
+    fids = await get_accepted_friend_ids(user["id"])
+    all_ids = list(set(fids + [user["id"]]))
+    totals = await compute_ranking(all_ids, period)
+    cursor = db.users.find({"id": {"$in": all_ids}}, {"_id": 0})
+    rows = await cursor.to_list(length=500)
+    out = []
+    for u in rows:
+        total = totals.get(u["id"], 0)
+        goal = u.get("daily_goal_ml", 2000)
+        percent = min(100, int((total / goal) * 100)) if period == "today" and goal else 0
+        out.append({
+            **(await serialize_friend_user(u, percent, total)),
+            "is_you": u["id"] == user["id"],
+        })
+    # Sort: by total_ml desc for week/alltime, by percent desc for today
+    if period == "today":
+        out.sort(key=lambda x: (x["percent"], x["total_ml"]), reverse=True)
+    else:
+        out.sort(key=lambda x: x["total_ml"], reverse=True)
+    for i, m in enumerate(out):
+        m["position"] = i + 1
+    return {"period": period, "ranking": out}
+
+
+# ----- Duels -----
+@api.post("/duels")
+async def duels_create(payload: DuelCreateIn, user: dict = Depends(get_current_user)):
+    if payload.opponent_id == user["id"]:
+        raise HTTPException(status_code=400, detail="Não pode duelar consigo mesmo")
+    fids = await get_accepted_friend_ids(user["id"])
+    if payload.opponent_id not in fids:
+        raise HTTPException(status_code=400, detail="Você só pode duelar com amigos")
+    # Check no active duel between them
+    active = await db.duels.find_one({
+        "$or": [
+            {"challenger_id": user["id"], "opponent_id": payload.opponent_id},
+            {"challenger_id": payload.opponent_id, "opponent_id": user["id"]},
+        ],
+        "status": {"$in": ["pending", "active"]},
+    })
+    if active:
+        raise HTTPException(status_code=400, detail="Já existe um duelo ativo/pendente entre vocês")
+    did = str(uuid.uuid4())
+    duel = {
+        "id": did,
+        "challenger_id": user["id"],
+        "opponent_id": payload.opponent_id,
+        "status": "pending",
+        "duration_hours": payload.duration_hours,
+        "challenger_ml": 0,
+        "opponent_ml": 0,
+        "winner_id": None,
+        "started_at": None,
+        "ends_at": None,
+        "created_at": datetime.now(timezone.utc),
+    }
+    await db.duels.insert_one(duel)
+    await create_notification(
+        payload.opponent_id, "duel_received",
+        f"⚔️ {user['name']} te desafiou!",
+        f"Duelo de {payload.duration_hours}h. Aceita?",
+        {"duel_id": did},
+    )
+    return {"ok": True, "duel": serialize_duel(duel)}
+
+
+@api.post("/duels/{duel_id}/accept")
+async def duels_accept(duel_id: str, user: dict = Depends(get_current_user)):
+    d = await db.duels.find_one({"id": duel_id, "opponent_id": user["id"], "status": "pending"}, {"_id": 0})
+    if not d:
+        raise HTTPException(status_code=404, detail="Duelo não encontrado")
+    now = datetime.now(timezone.utc)
+    ends = now + timedelta(hours=d["duration_hours"])
+    await db.duels.update_one(
+        {"id": duel_id},
+        {"$set": {"status": "active", "started_at": now, "ends_at": ends}},
+    )
+    updated = await db.duels.find_one({"id": duel_id}, {"_id": 0})
+    await create_notification(
+        d["challenger_id"], "duel_accepted",
+        f"⚔️ {user['name']} aceitou o duelo!",
+        "Que vença o mais hidratado 💧",
+        {"duel_id": duel_id},
+    )
+    duel_data = serialize_duel(updated)
+    await manager.send_to_user(d["challenger_id"], {"event": "duel_update", "data": duel_data})
+    await manager.send_to_user(d["opponent_id"], {"event": "duel_update", "data": duel_data})
+    return {"ok": True, "duel": duel_data}
+
+
+@api.post("/duels/{duel_id}/decline")
+async def duels_decline(duel_id: str, user: dict = Depends(get_current_user)):
+    d = await db.duels.find_one({"id": duel_id, "opponent_id": user["id"], "status": "pending"}, {"_id": 0})
+    if not d:
+        raise HTTPException(status_code=404, detail="Duelo não encontrado")
+    await db.duels.update_one({"id": duel_id}, {"$set": {"status": "declined"}})
+    await create_notification(
+        d["challenger_id"], "duel_declined",
+        f"😅 {user['name']} recusou o duelo",
+        "Talvez na próxima!",
+        {"duel_id": duel_id},
+    )
+    return {"ok": True}
+
+
+async def enrich_duel(d: dict, my_id: str) -> dict:
+    base = serialize_duel(d)
+    other_id = d["opponent_id"] if d["challenger_id"] == my_id else d["challenger_id"]
+    other = await db.users.find_one({"id": other_id}, {"_id": 0, "id": 1, "name": 1, "username": 1, "level": 1, "avatar_id": 1})
+    base["opponent"] = other
+    base["my_role"] = "challenger" if d["challenger_id"] == my_id else "opponent"
+    base["my_ml"] = d.get("challenger_ml", 0) if base["my_role"] == "challenger" else d.get("opponent_ml", 0)
+    base["opp_ml"] = d.get("opponent_ml", 0) if base["my_role"] == "challenger" else d.get("challenger_ml", 0)
+    return base
+
+
+@api.get("/duels/active")
+async def duels_active_route(user: dict = Depends(get_current_user)):
+    rows = await get_active_duels_for_user(user["id"])
+    out = [await enrich_duel(d, user["id"]) for d in rows]
+    return {"duels": out}
+
+
+@api.get("/duels/pending")
+async def duels_pending_route(user: dict = Depends(get_current_user)):
+    rows = await db.duels.find(
+        {"$or": [{"challenger_id": user["id"]}, {"opponent_id": user["id"]}], "status": "pending"},
+        {"_id": 0},
+    ).to_list(length=20)
+    out = [await enrich_duel(d, user["id"]) for d in rows]
+    return {"duels": out}
+
+
+@api.get("/duels/history")
+async def duels_history(user: dict = Depends(get_current_user)):
+    rows = await db.duels.find(
+        {"$or": [{"challenger_id": user["id"]}, {"opponent_id": user["id"]}], "status": {"$in": ["finished", "declined"]}},
+        {"_id": 0},
+    ).sort("created_at", -1).limit(20).to_list(length=20)
+    out = [await enrich_duel(d, user["id"]) for d in rows]
+    wins = sum(1 for d in rows if d.get("winner_id") == user["id"])
+    losses = sum(1 for d in rows if d.get("winner_id") and d["winner_id"] != user["id"])
+    return {"duels": out, "wins": wins, "losses": losses}
+
+
+# ----- Pokes -----
+@api.post("/pokes/{user_id}")
+async def pokes_send(user_id: str, payload: PokeIn, user: dict = Depends(get_current_user)):
+    if user_id == user["id"]:
+        raise HTTPException(status_code=400, detail="Você não pode cutucar a si mesmo")
+    target = await db.users.find_one({"id": user_id}, {"_id": 0})
+    if not target:
+        raise HTTPException(status_code=404, detail="Usuário não encontrado")
+    # Rate limit: 1 poke per friend per 2h
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=2)
+    recent = await db.pokes.find_one({
+        "sender_id": user["id"], "receiver_id": user_id, "type": payload.type,
+        "sent_at": {"$gte": cutoff},
+    })
+    if recent:
+        raise HTTPException(status_code=429, detail="Aguarde 2h antes de cutucar de novo")
+    await db.pokes.insert_one({
+        "id": str(uuid.uuid4()),
+        "sender_id": user["id"],
+        "receiver_id": user_id,
+        "type": payload.type,
+        "sent_at": datetime.now(timezone.utc),
+    })
+    msgs = {
+        "poke": (f"👉 {user['name']} te cutucou!", "Vai beber água ou vai ficar pra trás? 😂"),
+        "cheer": (f"💪 {user['name']} está torcendo por você!", "Vai lá beber água, você consegue!"),
+        "trash_talk": (f"😎 {user['name']} mandou recado", "Tá na sua frente! Bora correr atrás 🔥"),
+    }
+    title, body = msgs.get(payload.type, msgs["poke"])
+    await create_notification(user_id, "poke", title, body, {"from_user_id": user["id"], "poke_type": payload.type})
+    return {"ok": True}
+
+
+# ----- Notifications -----
+@api.get("/notifications")
+async def notifications_list(user: dict = Depends(get_current_user)):
+    rows = await db.notifications.find({"user_id": user["id"]}, {"_id": 0}).sort("created_at", -1).limit(50).to_list(length=50)
+    unread = sum(1 for n in rows if not n.get("read"))
+    return {"notifications": rows, "unread_count": unread}
+
+
+@api.get("/notifications/unread-count")
+async def notifications_unread(user: dict = Depends(get_current_user)):
+    count = await db.notifications.count_documents({"user_id": user["id"], "read": False})
+    return {"unread_count": count}
+
+
+@api.post("/notifications/read-all")
+async def notifications_read_all(user: dict = Depends(get_current_user)):
+    await db.notifications.update_many({"user_id": user["id"], "read": False}, {"$set": {"read": True}})
+    return {"ok": True}
+
+
+@api.post("/notifications/{notif_id}/read")
+async def notifications_read_one(notif_id: str, user: dict = Depends(get_current_user)):
+    await db.notifications.update_one({"id": notif_id, "user_id": user["id"]}, {"$set": {"read": True}})
+    return {"ok": True}
+
+
+# ----- Push tokens -----
+@api.post("/push/register")
+async def push_register(payload: PushTokenIn, user: dict = Depends(get_current_user)):
+    await db.push_tokens.update_one(
+        {"user_id": user["id"]},
+        {"$set": {"user_id": user["id"], "token": payload.token, "updated_at": datetime.now(timezone.utc)}},
+        upsert=True,
+    )
+    return {"ok": True}
+
+
+# ----- Friend Profile -----
+@api.get("/users/{user_id}/profile")
+async def user_profile(user_id: str, user: dict = Depends(get_current_user)):
+    fids = await get_accepted_friend_ids(user["id"])
+    if user_id != user["id"] and user_id not in fids:
+        raise HTTPException(status_code=403, detail="Apenas amigos podem ver o perfil")
+    target = await db.users.find_one({"id": user_id}, {"_id": 0, "password_hash": 0})
+    if not target:
+        raise HTTPException(status_code=404, detail="Usuário não encontrado")
+    # 7-day history
+    end = datetime.now(timezone.utc)
+    start = end - timedelta(days=7)
+    logs = await db.water_logs.find(
+        {"user_id": user_id, "logged_at": {"$gte": start}}, {"_id": 0}
+    ).to_list(length=10000)
+    by_day = {}
+    for l in logs:
+        d = l["logged_at"].date().isoformat()
+        by_day[d] = by_day.get(d, 0) + l["amount_ml"]
+    history = [{"date": d, "total_ml": v} for d, v in sorted(by_day.items())]
+    total_ml_agg = await db.water_logs.aggregate([
+        {"$match": {"user_id": user_id}},
+        {"$group": {"_id": None, "sum": {"$sum": "$amount_ml"}}},
+    ]).to_list(length=1)
+    total_ml = total_ml_agg[0]["sum"] if total_ml_agg else 0
+    # recent achievements
+    achs = await db.user_achievements.find({"user_id": user_id}, {"_id": 0}).sort("unlocked_at", -1).limit(3).to_list(length=3)
+    recent_achs = []
+    for a in achs:
+        cat = ACH_BY_ID.get(a["achievement_id"])
+        if cat:
+            recent_achs.append({**cat, "unlocked_at": a["unlocked_at"].isoformat()})
+    # duel history vs me
+    duels = await db.duels.find({
+        "$or": [
+            {"challenger_id": user["id"], "opponent_id": user_id},
+            {"challenger_id": user_id, "opponent_id": user["id"]},
+        ],
+        "status": "finished",
+    }, {"_id": 0}).to_list(length=100)
+    my_wins = sum(1 for d in duels if d.get("winner_id") == user["id"])
+    their_wins = sum(1 for d in duels if d.get("winner_id") == user_id)
+    return {
+        "user": {
+            "id": target["id"], "name": target["name"], "username": target["username"],
+            "level": target.get("level", 1), "xp_total": target.get("xp_total", 0),
+            "current_streak": target.get("current_streak", 0), "longest_streak": target.get("longest_streak", 0),
+            "avatar_id": target.get("avatar_id", "drop"),
+        },
+        "total_ml": total_ml,
+        "history_7d": history,
+        "recent_achievements": recent_achs,
+        "duel_record": {"my_wins": my_wins, "their_wins": their_wins},
+    }
+
+
+# ----- WebSocket -----
+@api.websocket("/ws")
+async def websocket_endpoint(websocket: WebSocket, token: str = Query(...)):
+    try:
+        payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
+        user_id = payload["sub"]
+    except Exception:
+        await websocket.close(code=4401)
+        return
+    await manager.connect(user_id, websocket)
+    try:
+        while True:
+            await websocket.receive_text()  # keep-alive ping
+    except WebSocketDisconnect:
+        manager.disconnect(user_id, websocket)
+    except Exception:
+        manager.disconnect(user_id, websocket)
+
+
+# ---------- App Setup ----------
 app.include_router(api)
 
 app.add_middleware(
@@ -1058,12 +1705,20 @@ app.add_middleware(
 async def on_startup():
     await db.users.create_index("email", unique=True)
     await db.users.create_index("id", unique=True)
+    await db.users.create_index("username")
     await db.water_logs.create_index([("user_id", 1), ("logged_at", -1)])
     await db.user_missions.create_index([("user_id", 1), ("mission_type", 1), ("assigned_date", 1)])
     await db.user_missions.create_index([("user_id", 1), ("week_start", 1)])
     await db.user_achievements.create_index([("user_id", 1), ("achievement_id", 1)], unique=True)
     await db.league_members.create_index([("user_id", 1), ("week_start", 1)], unique=True)
-    logger.info("HydroQuest API ready (Phase 2)")
+    # Phase 3 indexes
+    await db.friendships.create_index([("requester_id", 1), ("receiver_id", 1)], unique=True)
+    await db.friendships.create_index([("receiver_id", 1), ("status", 1)])
+    await db.duels.create_index([("challenger_id", 1), ("status", 1)])
+    await db.duels.create_index([("opponent_id", 1), ("status", 1)])
+    await db.notifications.create_index([("user_id", 1), ("created_at", -1)])
+    await db.push_tokens.create_index("user_id", unique=True)
+    logger.info("HydroQuest API ready (Phase 3)")
 
 
 @app.on_event("shutdown")

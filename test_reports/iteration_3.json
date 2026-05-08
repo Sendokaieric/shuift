@@ -1,0 +1,49 @@
+{
+  "summary": "HydroQuest Phase 3 (Social System & Ranking) — full backend test suite (12/12 passing) covering friendships request/pending/accept, ranking today/week/alltime with is_you marker, duels create/accept/score-update with enriched fields (opponent/my_role/my_ml/opp_ml), poke 2h rate-limit (429), notifications list+unread+read-all, friend profile 200/403, and live WebSocket /api/ws?token=<jwt> receiving ranking_update events after a friend logs water. Phase 1 & 2 regressions: 24/25 pre-existing tests still pass; the 1 'failing' test (test_water_log_xp_progression expecting xp_gained==5) is a pre-existing Phase 2 behavior — Phase 2 awards mission/achievement bonuses on first log (5+20+20=45) and the Phase 1 test was never updated. Frontend mobile E2E: registered Alice → onboarding flow → Friends screen renders with 4 sub-tabs (Hoje/Semana/Total/Duelos), 'Você está sozinho aqui' empty state, [add-friend-btn] opens modal with Buscar/Meu código (QR) tabs, Notifications screen at /notifications renders empty state with mark-all-read button. Home additions (bell, top-3, duel banner) could not be reached in the e2e run because the test got stuck on the final onboarding 'Tudo pronto!' screen (ready-enter-btn) — main agent should self-verify after pressing Entrar no jogo.",
+  "backend_issues": {
+    "critical": [],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "global", "issues": [
+        "Reanimated 'value during render' warnings still pollute logs (carryover from Phase 2).",
+        "'shadow*' style props deprecation warnings — replace with boxShadow."
+      ]}
+    ],
+    "react_native_issues": [
+      {"component": "friends.tsx sub-tabs", "issue": "Sub-tab testIDs are 'tab-today', 'tab-week', 'tab-alltime', 'tab-duels' rather than the 'friends-tab-*' prefix listed in the review request. Functionally fine, just a doc mismatch — please align review-request testID naming or rename to friends-tab-* for namespace clarity."}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_phase3_social.py",
+    "/app/test_reports/pytest/phase3_results.xml"
+  ],
+  "action_items": [
+    "Self-verify Home additions (bell-icon with unread badge, top-3 ranking card, active-duel-banner) by completing the 'Entrar no jogo' onboarding step and inspecting the home screen — these testIDs were not visible in the e2e run because the run stopped at the onboarding 'Tudo pronto' screen.",
+    "(Optional polish) Align friends sub-tab testID naming to 'friends-tab-today/week/alltime/duels' to match Phase 3 review-request convention (currently 'tab-today/week/alltime/duels' which collides with home-tab namespace).",
+    "(Optional) Update the legacy Phase 1 test_water_log_xp_progression assertion (expects xp_gained==5) — Phase 2 first-log adds +20 mission +20 achievement, total = 45. Either update the test or document that Phase 1 isolation tests are no longer accurate post-Phase 2."
+  ],
+  "critical_code_review_comments": [
+    "server.py /api/water/log calls add_ml_to_duels then broadcast_ranking_update — order is correct. Inside add_ml_to_duels, finalize_duel is called first when ends_at has passed; otherwise the $inc happens. Good.",
+    "WebSocket endpoint /api/ws decodes JWT from query param and accepts/keeps the connection open with receive_text(). On disconnect, manager.disconnect properly handles ValueError. No auth-rotation/refresh logic — fine for current scope.",
+    "Pokes rate-limit uses (sender_id, receiver_id, type, sent_at>=cutoff) — note that 'cheer' and 'trash_talk' have independent 2h windows from 'poke'. Spec says 'pokes 2h' generic — verify if this is intended or if all 3 should share a single 2h cooldown.",
+    "friends_request endpoint returns 400 'Pedido já enviado ou pendente' even when current user is the receiver of a pending request (not the sender) — could be friendlier to auto-accept the inverse pending request, but acceptable per spec.",
+    "create_notification fires expo push asynchronously (asyncio.create_task) — good, doesn't block. send_expo_push silently no-ops for non-ExponentPushToken values, so web stub tokens won't error. Confirmed safe.",
+    "compute_ranking 'today' uses date boundary in UTC — users in non-UTC timezones may see ranking shift at non-midnight local time. Not a Phase 3 bug, but worth noting for future timezone work.",
+    "broadcast_ranking_update emits one message per friend with {by: user_id} — clients are expected to refetch /api/ranking. Lightweight and correct.",
+    "duels finalize awards +150 XP to winner and recomputes level via a second update_one — could be a single $set, but functionally fine. Loser receives a 'duel_lost' notification with the score.",
+    "user_profile endpoint excludes password_hash via projection ✓ but includes 'last_goal_date'/'last_50_date'/'last_100_date' — minor info disclosure, low risk."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_phase3_social.py (new)"
+  ],
+  "success_rate": {"backend": "100% (12/12 Phase 3) + 96% (24/25 legacy)", "frontend": "Friends/AddFriendModal/Notifications screens verified; Home Phase-3 additions NOT verified due to onboarding-flow timing"},
+  "seed_data_creation": "Test users with TEST_alice_/TEST_bob_/TEST_charlie_ prefix created per run via /api/auth/register; left in DB for reuse but uniquely named with uuid suffix.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Phase 3 backend is solid. For frontend coverage gaps: after onboarding, click [data-testid='ready-enter-btn'] on the 'Tudo pronto!' screen to reach Home. Then look for bell-icon, top3-card, active-duel-banner. Friends screen testIDs are tab-today/tab-week/tab-alltime/tab-duels (not friends-tab-*). Add-friend modal: testIDs addfriend-search, addfriend-share, search-input. Notifications: notifications-screen, notif-back, mark-all-read. WS endpoint confirmed working at wss://<host>/api/ws?token=<jwt>.",
+  "rca_of_issue": "N/A — no Phase 3 bugs found. Pre-existing Phase 1 XP test failure is a known stale-assertion issue from Phase 2 rollout, not a regression."
+}

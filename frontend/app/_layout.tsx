@@ -10,9 +10,25 @@ import {
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { StatusBar } from "expo-status-bar";
 import { View, ActivityIndicator, StyleSheet } from "react-native";
-import { AuthProvider } from "../src/AuthContext";
+import { useEffect } from "react";
+import { AuthProvider, useAuth } from "../src/AuthContext";
 import { ThemeProvider, useTheme } from "../src/ThemeContext";
 import { RewardsProvider } from "../src/RewardsContext";
+import { wsClient } from "../src/ws";
+import { registerForPushNotifications } from "../src/push";
+
+function WSAndPushBoot() {
+  const { user } = useAuth();
+  useEffect(() => {
+    if (user) {
+      wsClient.connect();
+      registerForPushNotifications().catch(() => {});
+    } else {
+      wsClient.disconnect();
+    }
+  }, [user]);
+  return null;
+}
 
 function RootStack() {
   const { c, mode } = useTheme();
@@ -44,6 +60,7 @@ export default function RootLayout() {
       <ThemeProvider>
         <AuthProvider>
           <RewardsProvider>
+            <WSAndPushBoot />
             <RootStack />
           </RewardsProvider>
         </AuthProvider>

@@ -16,10 +16,11 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
 import { LinearGradient } from "expo-linear-gradient";
-import { useFocusEffect } from "expo-router";
+import { useFocusEffect, useRouter } from "expo-router";
 import { useAuth } from "../../src/AuthContext";
 import { useTheme } from "../../src/ThemeContext";
 import { useRewards } from "../../src/RewardsContext";
+import { useWS } from "../../src/ws";
 import { api } from "../../src/api";
 import { FONTS } from "../../src/theme";
 import { greeting, levelName, type TodayResponse, type LevelInfo, type User, type Mission, type StreakRisk, type WaterLogResult } from "../../src/types";
@@ -43,10 +44,14 @@ export default function Home() {
   const { c } = useTheme();
   const { user, setUser } = useAuth();
   const { queueAchievement, queueLevelUp, fetchPendingAchievements } = useRewards();
+  const router = useRouter();
   const [today, setToday] = useState<TodayResponse | null>(null);
   const [levelInfo, setLevelInfo] = useState<LevelInfo | null>(null);
   const [featured, setFeatured] = useState<Mission | null>(null);
   const [streakRisk, setStreakRisk] = useState<StreakRisk | null>(null);
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [topRanking, setTopRanking] = useState<any[]>([]);
+  const [activeDuel, setActiveDuel] = useState<any | null>(null);
   const [sheetOpen, setSheetOpen] = useState(false);
   const [customAmount, setCustomAmount] = useState("");
   const [floatingXP, setFloatingXP] = useState<string | null>(null);
@@ -55,16 +60,22 @@ export default function Home() {
 
   const load = useCallback(async () => {
     try {
-      const [t, lvl, feat, risk] = await Promise.all([
+      const [t, lvl, feat, risk, unread, rk, duels] = await Promise.all([
         api<TodayResponse>("/water/today"),
         api<LevelInfo>("/users/level-info"),
         api<{ mission: Mission | null }>("/missions/featured"),
         api<StreakRisk>("/streak/risk"),
+        api<{ unread_count: number }>("/notifications/unread-count"),
+        api<{ ranking: any[] }>("/ranking?period=today"),
+        api<{ duels: any[] }>("/duels/active"),
       ]);
       setToday(t);
       setLevelInfo(lvl);
       setFeatured(feat.mission);
       setStreakRisk(risk);
+      setUnreadCount(unread.unread_count);
+      setTopRanking(rk.ranking.slice(0, 3));
+      setActiveDuel(duels.duels[0] || null);
     } catch (e) {
       // ignore
     }
@@ -80,6 +91,13 @@ export default function Home() {
   useEffect(() => {
     load();
   }, [load]);
+
+  // WS live updates from friends
+  useWS((event) => {
+    if (event === "ranking_update" || event === "duel_update" || event === "notification") {
+      load();
+    }
+  });
 
   const onRefresh = async () => {
     setRefreshing(true);
@@ -163,8 +181,17 @@ export default function Home() {
               {lvl.xp_total} / {lvl.next_threshold} XP
             </Text>
           </View>
-          <TouchableOpacity testID="notif-bell" style={[styles.bell, { backgroundColor: c.card, borderColor: c.border }]}>
+          <TouchableOpacity
+            testID="notif-bell"
+            onPress={() => router.push("/notifications")}
+            style={[styles.bell, { backgroundColor: c.card, borderColor: c.border }]}
+          >
             <Ionicons name="notifications-outline" size={22} color={c.text} />
+            {unreadCount > 0 ? (
+              <View style={[styles.bellBadge, { backgroundColor: c.brand.coral }]}>
+                <Text style={styles.bellBadgeText}>{unreadCount > 9 ? "9+" : unreadCount}</Text>
+              </View>
+            ) : null}
           </TouchableOpacity>
         </View>
 
@@ -268,6 +295,62 @@ export default function Home() {
           </View>
         </View>
 
+        {/* Active Duel Banner */}
+        {activeDuel ? (
+          <TouchableOpacity
+            testID="active-duel-banner"
+            onPress={() => router.push("/(tabs)/friends")}
+            activeOpacity={0.85}
+          >
+            <LinearGradient
+              colors={[c.brand.coral, c.brand.purple]}
+              start={{ x: 0, y: 0 }}
+              end={{ x: 1, y: 1 }}
+              style={styles.duelBanner}
+            >
+              <Text style={styles.duelHead}>⚔️ DUELO EM ANDAMENTO</Text>
+              <View style={styles.duelRow}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.duelLab}>VOCÊ</Text>
+                  <Text style={styles.duelMl}>{activeDuel.my_ml}ml</Text>
+                </View>
+                <Text style={styles.duelVs}>vs</Text>
+                <View style={{ flex: 1, alignItems: "flex-end" }}>
+                  <Text style={styles.duelLab}>{activeDuel.opponent?.name?.toUpperCase() || "OPP"}</Text>
+                  <Text style={styles.duelMl}>{activeDuel.opp_ml}ml</Text>
+                </View>
+              </View>
+            </LinearGradient>
+          </TouchableOpacity>
+        ) : null}
+
+        {/* Top-3 friends ranking */}
+        {topRanking.length > 1 ? (
+          <View
+            testID="home-top-ranking"
+            style={[styles.rankCard, { backgroundColor: c.card, borderColor: c.border }]}
+          >
+            <View style={styles.rankCardHead}>
+              <Text style={[styles.rankCardTitle, { color: c.text }]}>🏆 Ranking de hoje</Text>
+              <TouchableOpacity onPress={() => router.push("/(tabs)/friends")}>
+                <Text style={[styles.rankCardLink, { color: c.brand.cyan }]}>Ver todos →</Text>
+              </TouchableOpacity>
+            </View>
+            {topRanking.map((m: any) => {
+              const medal = m.position === 1 ? "🥇" : m.position === 2 ? "🥈" : "🥉";
+              return (
+                <View key={m.id} style={styles.miniRow}>
+                  <Text style={styles.miniMedal}>{medal}</Text>
+                  <Text style={[styles.miniName, { color: c.text }]} numberOfLines={1}>
+                    {m.is_you ? "Você" : m.name}
+                  </Text>
+                  <Text style={[styles.miniPct, { color: c.brand.cyan }]}>{m.percent}%</Text>
+                </View>
+              );
+            })}
+          </View>
+        ) : null}
+
         {/* History */}
         <View style={styles.historyHeader}>
           <Text style={[styles.historyTitle, { color: c.text }]}>Hoje</Text>
@@ -367,6 +450,32 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     marginLeft: 12,
   },
+  bellBadge: {
+    position: "absolute",
+    top: -2,
+    right: -2,
+    minWidth: 18,
+    height: 18,
+    borderRadius: 9,
+    paddingHorizontal: 4,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  bellBadgeText: { color: "#fff", fontFamily: FONTS.black, fontSize: 10 },
+  duelBanner: { borderRadius: 16, padding: 14, marginTop: 16 },
+  duelHead: { color: "#fff", fontFamily: FONTS.black, fontSize: 12, letterSpacing: 1.5 },
+  duelRow: { flexDirection: "row", alignItems: "center", marginTop: 8 },
+  duelLab: { color: "rgba(255,255,255,0.85)", fontFamily: FONTS.bold, fontSize: 10, letterSpacing: 1 },
+  duelMl: { color: "#fff", fontFamily: FONTS.black, fontSize: 22, marginTop: 2 },
+  duelVs: { color: "#fff", fontFamily: FONTS.black, fontSize: 18, marginHorizontal: 8 },
+  rankCard: { borderRadius: 14, borderWidth: 1, padding: 14, marginTop: 16 },
+  rankCardHead: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 8 },
+  rankCardTitle: { fontFamily: FONTS.bold, fontSize: 14 },
+  rankCardLink: { fontFamily: FONTS.bold, fontSize: 12 },
+  miniRow: { flexDirection: "row", alignItems: "center", paddingVertical: 6, gap: 10 },
+  miniMedal: { fontSize: 18 },
+  miniName: { flex: 1, fontFamily: FONTS.bold, fontSize: 14 },
+  miniPct: { fontFamily: FONTS.black, fontSize: 14 },
   ringWrap: { alignItems: "center", marginTop: 16 },
   ringCenter: { alignItems: "center", justifyContent: "center" },
   percentText: { fontSize: 36, fontFamily: FONTS.black, marginTop: 8 },
