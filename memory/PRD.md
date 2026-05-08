@@ -1,82 +1,107 @@
 # HydroQuest — PRD
 
 ## Overview
-Aplicativo mobile gamificado de hidratação diária. Usuário sobe de nível, ganha XP, mantém streak e (em fases futuras) compete com amigos.
+Aplicativo mobile gamificado de hidratação. Usuário sobe de nível, ganha XP, mantém streak, completa missões, desbloqueia conquistas e compete em liga semanal.
 
 ## Stack
-- **Backend:** FastAPI + MongoDB (motor) + JWT (PyJWT)
-- **Frontend:** Expo SDK 54 + Expo Router + React Native Reanimated + Nunito (Google Fonts)
-- **Auth:** Email/senha com JWT (Bearer header), token armazenado em `expo-secure-store` (web → AsyncStorage)
+- **Backend:** FastAPI + MongoDB + JWT
+- **Frontend:** Expo SDK 54 + Expo Router + Reanimated + Nunito
+- **Auth:** Email/senha com JWT (Bearer header)
 
-## Phase 1 — Implementado ✅
+---
 
-### Autenticação
-- POST `/api/auth/register` — cria usuário, retorna `{token, user}`
-- POST `/api/auth/login` — valida credenciais, retorna `{token, user}`
-- GET `/api/auth/me` — retorna usuário autenticado
+## Phase 1 ✅
+Auth, Onboarding (3 telas), Home (anel de progresso, avatar reativo, registro de água, bottom sheet, histórico), XP/streak system, Profile, dark/light theme.
 
-### Onboarding (3 telas)
-1. **Welcome** — logo animado da gota d'água com ondas, CTA "Começar aventura"
-2. **Profile setup** — peso, nível de atividade (4 cards), horários de acordar/dormir, cidade. Cálculo em tempo real da meta: `peso × 35 × fator_atividade` (Sedentário ×1.0, Moderado ×1.1, Ativo ×1.2, Atleta ×1.35)
-3. **Ready** — celebração com confetes animados, resumo da meta, badge "Semente 🌱"
+## Phase 2 ✅ — Gamificação Completa
 
-### Home
-- Header com saudação por horário, badge de nível, barra XP horizontal
-- **Anel de progresso animado** com gradiente vermelho→amarelo→verde→ciano
-- **Avatar reativo** (gota d'água com emoji-rosto) que muda conforme hidratação: 🥺 (0-30%) → 🙂 (31-69%) → 😊 (70-99%) → 🤩 (100%+) com glow e animação de respiração
-- Botão "Registrar água" que abre **bottom sheet animado** com 250/400/500ml + personalizado
-- Animação flutuante "+XP ⭐" e haptic feedback no registro
-- 3 cards de stats: streak 🔥, XP total ⭐, meta hoje %
-- Lista do histórico de hoje
-- Pull-to-refresh
+### Sistema de Missões
+- **Diárias:** 5 missões geradas automaticamente todo dia (sempre inclui `daily_goal` e `morning_glass` + 3 aleatórias)
+- **Semanais:** 2 missões (Imparável 7-dias-streak, Semana Produtiva 5x/semana)
+- **Especiais:** Permanentes (Primeira Gota, Recruta)
+- Tela `(tabs)/missions.tsx` com 3 abas, barras de progresso, badges de XP, highlight da missão mais próxima de completar
+- Card de **Missão em destaque** na home
 
-### Sistema de XP / Nível / Streak
-- +5 XP por registro de água
-- +20 XP ao cruzar 50% da meta diária (1× por dia)
-- +50 XP ao cruzar 100% da meta diária (1× por dia)
-- 8 níveis nomeados: Semente 🌱 → Broto 🌿 → Riacho 💧 → Surfista 🌊 → Cristal 💎 → Maré Alta ⚡ → Tempestade ⛈️ → Oceano 👑
-- Streak incrementa em dias consecutivos batendo a meta
+### Sistema de Conquistas (15 badges)
+- 4 raridades: Common (cinza), Rare (azul), Epic (roxo), Legendary (dourado)
+- **Modal animado de unlock** com partículas, brilho, gradiente por raridade, botão "Incrível! 🎉"
+- Auto-verificadas após cada `/api/water/log`
+- Endpoints: `/api/achievements`, `/api/achievements/pending`, `/api/achievements/seen`
+- Conquistas implementadas: first_drop, morning_bird, streak_7/30/100, level_10/20, total_100l/1000l, flash, missions_30
+- Conquistas placeholder (P3): king_rank, invite_1/5, league_legend
 
-### Perfil
-- Hero com avatar gota d'água, nome, @username, nível
-- Stats: streak atual / maior streak / XP total
-- Editar perfil (nome, peso, atividade)
-- Toggle de tema dark ↔ light
-- Logout
+### Sistema de Liga Semanal
+- 6 ligas: Bronze 🥉 → Prata 🥈 → Ouro 🥇 → Platina 💠 → Diamante 💎 → Lendária 🏆
+- Cada usuário entra automaticamente na semana atual
+- 8 membros por grupo (usuário + 7 bots determinísticos seeded por user_id+week)
+- 3 zonas: **Promoção** (1-3, verde), **Neutra** (4-5, dourado), **Rebaixamento** (6-8, vermelho)
+- Tela em `(tabs)/friends.tsx` aba Liga: hero card + ranking + zone chip + legenda
+- XP semanal acumula automaticamente em cada water log
 
-### Tabs (5)
-🏠 Home | 🎯 Missões* | 👥 Amigos* | 📊 Histórico (gráfico 14 dias) | 👤 Perfil
-*Missões e Amigos são placeholders nesta fase.
+### Animação de Level Up
+- Modal full-screen com confetes, gradiente, badge gigante do novo nível
+- Botão bloqueado por 2 segundos
+- Disparado pelo `WaterLogResult.leveled_up`
 
-## API Endpoints (todos prefixados `/api`)
-- `auth/register`, `auth/login`, `auth/me`, `auth/logout`
-- `users/me` (PUT), `users/onboarding` (POST), `users/level-info` (GET)
-- `water/log` (POST), `water/today` (GET), `water/history?days=N` (GET), `water/log/{id}` (DELETE)
+### Streak em Risco
+- Banner vermelho na home quando: streak > 0, meta não batida, < 3h até meia-noite
+- Mensagem: "⚠️ Seu streak de N dias vai acabar em Xh!"
+- Botão de quick-log direto
 
-## Arquivos-chave
+### Avatar Reativo (4 estados)
+- 0-30%: 🥺 cores apagadas + animação lenta
+- 31-69%: 🙂 normal
+- 70-99%: 😊 brilho leve + escala 1.04
+- 100%+: 🤩 escala 1.08 + glow + animação especial
+
+---
+
+## API Endpoints (todos `/api`)
+
+### Auth
+- POST `auth/register`, `auth/login`, `auth/logout`
+- GET `auth/me`
+
+### Users
+- GET/PUT `users/me`
+- POST `users/onboarding`
+- GET `users/level-info`
+
+### Water
+- POST `water/log` → response inclui `mission_xp`, `achievement_xp`, `completed_missions`, `new_achievements`, `leveled_up`, `level_name`
+- GET `water/today`, `water/history?days=N`
+- DELETE `water/log/{id}`
+
+### Phase 2
+- GET `missions/daily`, `missions/weekly`, `missions/special`, `missions/featured`, `missions/summary`
+- GET `achievements`, `achievements/pending` | POST `achievements/seen`
+- GET `league/me`, `league/history`
+- GET `streak/risk`
+
+---
+
+## Estrutura de arquivos
+
 ```
-/app/backend/server.py            ← API completa
-/app/frontend/app/                ← rotas Expo Router
-  ├── _layout.tsx                 ← AuthProvider + ThemeProvider + fontes Nunito
-  ├── index.tsx                   ← redirect inteligente
+/app/backend/server.py             ← API completa (P1+P2)
+/app/frontend/app/
+  ├── _layout.tsx                  ← Auth + Theme + Rewards providers
   ├── login.tsx, register.tsx
   ├── onboarding/{welcome,profile,ready}.tsx
   └── (tabs)/{home,missions,friends,history,profile}.tsx
 /app/frontend/src/
-  ├── AuthContext.tsx, ThemeContext.tsx
+  ├── AuthContext, ThemeContext, RewardsContext.tsx
   ├── api.ts, storage.ts, types.ts, theme.ts
   └── components/
-      ├── ProgressRing.tsx        ← SVG + Reanimated
-      ├── WaterDropAvatar.tsx     ← gota reativa
-      ├── AnimatedLogo.tsx        ← logo com ondas
-      ├── BubblesBackground.tsx
-      ├── FloatingXP.tsx          ← "+5 XP ⭐" flutuante
-      └── GradientButton.tsx      ← scale 0.96 ao pressionar
+      ├── ProgressRing, WaterDropAvatar, AnimatedLogo
+      ├── BubblesBackground, FloatingXP, GradientButton
+      ├── AchievementUnlockModal.tsx     ← NEW P2
+      └── LevelUpModal.tsx               ← NEW P2
 ```
 
-## Fases Futuras (sugestões)
-- **F2:** Missões diárias/semanais com recompensas extras
-- **F3:** Amigos (rank, duelos, desafios), WebSockets/polling p/ tempo real
-- **F4:** Notificações push reais (lembretes inteligentes baseados em wake/sleep)
-- **F5:** Conquistas, badges, integração climática (cidade) com aumento dinâmico de meta em dias quentes
-- **Monetização:** Streak Protector premium, temas exclusivos, avatares colecionáveis
+## Próximas Fases (sugestões)
+- **P3:** Sistema de amigos real (convites, ranking pessoal, duelos), wiring de invite_*/king_rank achievements
+- **P4:** Notificações push reais (lembretes inteligentes baseados em wake/sleep, alertas de streak)
+- **P5:** Job semanal de reset de liga (promoção/rebaixamento automático), histórico de ligas
+- **P6:** Integração climática (cidade) com aumento dinâmico de meta em dias quentes
+- **Monetização:** Streak Protector premium, avatares colecionáveis, temas exclusivos por liga
