@@ -1,0 +1,74 @@
+export type User = {
+  id: string;
+  email: string;
+  name: string;
+  username: string;
+  weight_kg: number | null;
+  activity_level: "sedentary" | "moderate" | "active" | "athlete";
+  daily_goal_ml: number;
+  wake_time: string;
+  sleep_time: string;
+  level: number;
+  xp_total: number;
+  current_streak: number;
+  longest_streak: number;
+  streak_protectors: number;
+  avatar_id: string;
+  theme: "dark" | "light";
+  city: string | null;
+  onboarded: boolean;
+  created_at: string;
+};
+
+export type WaterLog = {
+  id: string;
+  amount_ml: number;
+  logged_at: string;
+};
+
+export type TodayResponse = {
+  total_ml: number;
+  goal_ml: number;
+  percent: number;
+  logs: WaterLog[];
+};
+
+export type LevelInfo = {
+  level: number;
+  name: string;
+  icon: string;
+  xp_total: number;
+  current_threshold: number;
+  next_threshold: number;
+  progress: number;
+};
+
+export const ACTIVITY_LEVELS = [
+  { id: "sedentary", emoji: "🪑", label: "Sedentário", desc: "Trabalho sentado, pouco exercício", factor: 1.0 },
+  { id: "moderate", emoji: "🚶", label: "Moderado", desc: "Caminhadas, exercício leve", factor: 1.1 },
+  { id: "active", emoji: "🏃", label: "Ativo", desc: "Academia, esporte regular", factor: 1.2 },
+  { id: "athlete", emoji: "🏆", label: "Atleta", desc: "Treinos intensos diários", factor: 1.35 },
+] as const;
+
+export function calcGoal(weight: number, activity: string) {
+  const lvl = ACTIVITY_LEVELS.find((a) => a.id === activity);
+  return Math.round(weight * 35 * (lvl?.factor || 1.1));
+}
+
+export function levelName(level: number) {
+  if (level <= 2) return { name: "Semente", icon: "🌱" };
+  if (level <= 4) return { name: "Broto", icon: "🌿" };
+  if (level <= 6) return { name: "Riacho", icon: "💧" };
+  if (level <= 9) return { name: "Surfista", icon: "🌊" };
+  if (level <= 12) return { name: "Cristal", icon: "💎" };
+  if (level <= 16) return { name: "Maré Alta", icon: "⚡" };
+  if (level <= 20) return { name: "Tempestade", icon: "⛈️" };
+  return { name: "Oceano", icon: "👑" };
+}
+
+export function greeting() {
+  const h = new Date().getHours();
+  if (h < 12) return { text: "Bom dia", emoji: "☀️" };
+  if (h < 18) return { text: "Boa tarde", emoji: "🌤️" };
+  return { text: "Boa noite", emoji: "🌙" };
+}
