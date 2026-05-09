@@ -198,6 +198,7 @@ class OnboardingIn(BaseModel):
     wake_time: str = "07:00"
     sleep_time: str = "23:00"
     city: Optional[str] = None
+    tz_offset_minutes: Optional[int] = Field(default=None, ge=-720, le=840)
 
 
 class UserUpdateIn(BaseModel):
@@ -210,6 +211,7 @@ class UserUpdateIn(BaseModel):
     theme: Optional[str] = Field(default=None, pattern="^(dark|light)$")
     avatar_id: Optional[str] = None
     daily_goal_ml: Optional[int] = None
+    tz_offset_minutes: Optional[int] = Field(default=None, ge=-720, le=840)
 
 
 class WaterLogIn(BaseModel):
@@ -719,6 +721,8 @@ async def complete_onboarding(payload: OnboardingIn, user: dict = Depends(get_cu
         "daily_goal_ml": goal,
         "onboarded": True,
     }
+    if payload.tz_offset_minutes is not None:
+        update["tz_offset_minutes"] = payload.tz_offset_minutes
     await db.users.update_one({"id": user["id"]}, {"$set": update})
     user.update(update)
     return serialize_user(user)
@@ -1670,6 +1674,438 @@ async def user_profile(user_id: str, user: dict = Depends(get_current_user)):
     }
 
 
+# ===== Phase 4: Smart push messages =====
+PUSH_MSGS = {
+    "default": {
+        "funny": [
+            ("Ei!", "Seu personagem tá ressecando! 🥵"),
+            ("HydroQuest", "Água não vai beber sozinha, vai? 💧"),
+            ("Psiu", "Tá com sede e nem sabe! Bebe água. 😌"),
+            ("Lembrete", "Seus rins agradecem por antecipação 🙏"),
+            ("Aviso", "Você sabia que café não conta? Vai beber água!"),
+            ("HydroQuest", "Hora de dar uma de sereia e beber água! 🧜"),
+        ],
+        "motivational": [
+            ("Você consegue!", "Cada gole te aproxima da meta 💪"),
+            ("Hora da água", "Pequenos passos, grandes vitórias 🌱"),
+            ("Seu corpo agradece", "Hidratação é autocuidado 💧"),
+        ],
+        "direct": [
+            ("Hora da água", "Beba 1 copo agora."),
+            ("Lembrete", "Hidrate-se."),
+            ("HydroQuest", "Registre seu próximo copo de água."),
+        ],
+    },
+    "streak_risk": [
+        ("⚠️ ALERTA!", "Seu streak de {streak} dias vai acabar em {hours}h! Beba mais {ml}ml!"),
+        ("🔥", "Não deixa seu streak de {streak} dias morrer agora! Faltam {ml}ml!"),
+        ("😱", "Tá dormindo? Sua sequência de {streak} dias vai acabar em {hours}h!"),
+    ],
+    "almost_goal": [
+        ("Quase lá!", "Faltam só {ml}ml para bater a meta 💪"),
+        ("Reta final 🎯", "Um copo a mais e você bate a meta!"),
+    ],
+    "goal_done": [
+        ("🎉", "Meta batida! Você é incrível hoje!"),
+        ("✅", "Meta do dia concluída! Streak de {streak} dias mantido! 🔥"),
+    ],
+}
+
+
+def parse_hhmm_min(s: str) -> int:
+    try:
+        h, m = s.split(":")
+        return int(h) * 60 + int(m)
+    except Exception:
+        return 7 * 60
+
+
+def user_local_now(user: dict, now_utc: datetime) -> datetime:
+    """Return user's local time using stored tz_offset_minutes (default -180 = BR/UTC-3)."""
+    off = int(user.get("tz_offset_minutes", -180) or -180)
+    return now_utc + timedelta(minutes=off)
+
+
+def user_local_day_window_utc(user: dict, now_utc: datetime):
+    """Return (day_start_utc, day_end_utc) representing user's local day boundaries."""
+    off = int(user.get("tz_offset_minutes", -180) or -180)
+    local = now_utc + timedelta(minutes=off)
+    local_day_start = datetime.combine(local.date(), datetime.min.time())
+    day_start_utc = (local_day_start - timedelta(minutes=off)).replace(tzinfo=timezone.utc)
+    return day_start_utc, day_start_utc + timedelta(days=1)
+
+
+def in_quiet_hours(user: dict, now_utc: datetime) -> bool:
+    """Quiet-hours check using the user's LOCAL time (timezone-aware)."""
+    qs = user.get("quiet_start") or user.get("sleep_time", "23:00")
+    qe = user.get("quiet_end") or user.get("wake_time", "07:00")
+    local = user_local_now(user, now_utc)
+    minute = local.hour * 60 + local.minute
+    s = parse_hhmm_min(qs)
+    e = parse_hhmm_min(qe)
+    if s == e:
+        return False
+    if s < e:
+        return s <= minute < e
+    return minute >= s or minute < e
+
+
+async def smart_push_loop():
+    """Runs every 5 minutes. Sends contextual, timezone-aware notifications.
+
+    Rules:
+      * Respects per-user quiet hours (sleep/wake) in user local time
+      * Respects per-user frequency (`notif_frequency_min`, default 90 min)
+      * Skips users with `notif_water=False`
+      * Skips if user logged water in last 30 min
+      * Skips if daily goal already hit (sends a single goal_done celebration once/day)
+      * Picks contextual messages by user-local time of day, streak, % of goal
+    """
+    while True:
+        try:
+            await asyncio.sleep(300)
+            now = datetime.now(timezone.utc)
+            cursor = db.users.find(
+                {"onboarded": True, "notif_water": {"$ne": False}}, {"_id": 0}
+            )
+            users = await cursor.to_list(length=10000)
+            for u in users:
+                tok = await db.push_tokens.find_one({"user_id": u["id"]}, {"_id": 0})
+                if not tok or not tok.get("token"):
+                    continue
+                if in_quiet_hours(u, now):
+                    continue
+                # Per-user frequency cap
+                last_push = u.get("last_push_at")
+                freq = int(u.get("notif_frequency_min", 90))
+                if last_push and isinstance(last_push, datetime):
+                    if last_push.tzinfo is None:
+                        last_push = last_push.replace(tzinfo=timezone.utc)
+                    if (now - last_push).total_seconds() < freq * 60:
+                        continue
+                # Last log within 30 min skip
+                last_log = await db.water_logs.find_one(
+                    {"user_id": u["id"]}, {"_id": 0}, sort=[("logged_at", -1)]
+                )
+                if last_log and last_log.get("logged_at"):
+                    ll = last_log["logged_at"]
+                    if ll.tzinfo is None:
+                        ll = ll.replace(tzinfo=timezone.utc)
+                    if (now - ll).total_seconds() < 1800:
+                        continue
+                # User-local day progress
+                day_start, day_end = user_local_day_window_utc(u, now)
+                logs = await db.water_logs.find(
+                    {"user_id": u["id"], "logged_at": {"$gte": day_start, "$lt": day_end}},
+                    {"_id": 0},
+                ).to_list(length=200)
+                total = sum(l["amount_ml"] for l in logs)
+                goal = u.get("daily_goal_ml", 2000)
+                local = user_local_now(u, now)
+                hours_left = max(0, (day_end - now).total_seconds() / 3600)
+                tone = u.get("notif_tone", "funny")
+                streak = u.get("current_streak", 0)
+                remaining = max(0, goal - total)
+                title = body = None
+                # Goal already hit — send one celebratory ping per day
+                if total >= goal:
+                    today_iso = local.date().isoformat()
+                    if u.get("last_goal_push_date") == today_iso:
+                        continue
+                    pool = PUSH_MSGS["goal_done"]
+                    t, b = random.choice(pool)
+                    title, body = t, b.format(streak=streak)
+                    await db.users.update_one(
+                        {"id": u["id"]},
+                        {"$set": {"last_goal_push_date": today_iso, "last_push_at": now}},
+                    )
+                # Streak risk: streak active, less than 3h to local midnight, still missing
+                elif streak > 0 and hours_left < 3 and total < goal:
+                    t, b = random.choice(PUSH_MSGS["streak_risk"])
+                    title = t
+                    body = b.format(streak=streak, hours=round(hours_left, 1), ml=remaining)
+                # Almost there
+                elif total >= goal * 0.8:
+                    t, b = random.choice(PUSH_MSGS["almost_goal"])
+                    title = t
+                    body = b.format(ml=remaining)
+                # Morning kickstart: 7-10 local & nothing logged
+                elif total == 0 and 7 <= local.hour < 10:
+                    title = "Bom dia! ☀️"
+                    body = random.choice([
+                        "Comece o dia com um copo de água 💧",
+                        "Hidratar agora = energia o dia todo!",
+                        "Primeiro copo do dia? Vamos lá!",
+                    ])
+                # Default tone-based
+                else:
+                    pool = PUSH_MSGS["default"].get(tone, PUSH_MSGS["default"]["funny"])
+                    title, body = random.choice(pool)
+
+                if not title or not body:
+                    continue
+                asyncio.create_task(
+                    send_expo_push(tok["token"], title, body, {"type": "smart_water"})
+                )
+                await db.users.update_one(
+                    {"id": u["id"]}, {"$set": {"last_push_at": now}}
+                )
+        except Exception as e:
+            logger.warning(f"smart_push_loop error: {e}")
+
+
+# ===== Phase 4: History helpers =====
+async def aggregate_logs_by_day(user_id: str, start: datetime, end: datetime):
+    cursor = db.water_logs.find(
+        {"user_id": user_id, "logged_at": {"$gte": start, "$lt": end}}, {"_id": 0}
+    )
+    rows = await cursor.to_list(length=20000)
+    by_day = {}
+    for l in rows:
+        d = l["logged_at"].date().isoformat()
+        by_day[d] = by_day.get(d, 0) + l["amount_ml"]
+    return by_day
+
+
+class WaterLogEditIn(BaseModel):
+    amount_ml: int = Field(gt=0, le=5000)
+
+
+class NotifSettingsIn(BaseModel):
+    notif_water: Optional[bool] = None
+    notif_frequency_min: Optional[int] = Field(default=None, ge=30, le=240)
+    notif_tone: Optional[str] = Field(default=None, pattern="^(motivational|funny|direct)$")
+    notif_social: Optional[bool] = None
+    notif_gamification: Optional[bool] = None
+    quiet_start: Optional[str] = None
+    quiet_end: Optional[str] = None
+
+
+class AvatarIn(BaseModel):
+    avatar_id: Optional[str] = None
+    avatar_b64: Optional[str] = None  # base64 image data
+
+
+from fastapi.responses import StreamingResponse
+import io
+import csv
+
+
+# ----- Phase 4: History, Edit, Wrapped, Export -----
+@api.put("/water/log/{log_id}")
+async def edit_water_log(log_id: str, payload: WaterLogEditIn, user: dict = Depends(get_current_user)):
+    res = await db.water_logs.update_one(
+        {"id": log_id, "user_id": user["id"]},
+        {"$set": {"amount_ml": payload.amount_ml}},
+    )
+    if res.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Registro não encontrado")
+    return {"ok": True}
+
+
+@api.get("/history/week")
+async def history_week(week_offset: int = 0, user: dict = Depends(get_current_user)):
+    now = datetime.now(timezone.utc)
+    monday = (now.date() - timedelta(days=now.weekday() + 7 * week_offset))
+    start = datetime.combine(monday, datetime.min.time(), tzinfo=timezone.utc)
+    end = start + timedelta(days=7)
+    by_day = await aggregate_logs_by_day(user["id"], start, end)
+    goal = user.get("daily_goal_ml", 2000)
+    days = []
+    for i in range(7):
+        d = (monday + timedelta(days=i)).isoformat()
+        ml = by_day.get(d, 0)
+        days.append({"date": d, "total_ml": ml, "goal_ml": goal, "percent": min(100, int((ml / goal) * 100)) if goal else 0})
+    # previous week
+    prev_start = start - timedelta(days=7)
+    prev = await aggregate_logs_by_day(user["id"], prev_start, start)
+    total_now = sum(d["total_ml"] for d in days)
+    total_prev = sum(prev.values())
+    pct_change = round(((total_now - total_prev) / total_prev) * 100) if total_prev else 0
+    hits = sum(1 for d in days if d["total_ml"] >= goal)
+    avg = total_now // 7 if total_now else 0
+    best = max(days, key=lambda d: d["total_ml"], default=None)
+    return {
+        "week_start": monday.isoformat(),
+        "days": days,
+        "total_ml": total_now,
+        "average_ml": avg,
+        "goal_hits": hits,
+        "best_day": best,
+        "pct_change_vs_prev": pct_change,
+    }
+
+
+@api.get("/history/month")
+async def history_month(year: int, month: int, user: dict = Depends(get_current_user)):
+    if month < 1 or month > 12:
+        raise HTTPException(status_code=400, detail="month inválido")
+    start = datetime(year, month, 1, tzinfo=timezone.utc)
+    if month == 12:
+        end = datetime(year + 1, 1, 1, tzinfo=timezone.utc)
+    else:
+        end = datetime(year, month + 1, 1, tzinfo=timezone.utc)
+    by_day = await aggregate_logs_by_day(user["id"], start, end)
+    goal = user.get("daily_goal_ml", 2000)
+    days = []
+    cur = start.date()
+    while cur < end.date():
+        ml = by_day.get(cur.isoformat(), 0)
+        status = "none" if ml == 0 else "full" if ml >= goal else "partial" if ml >= goal * 0.5 else "low"
+        days.append({"date": cur.isoformat(), "total_ml": ml, "status": status})
+        cur += timedelta(days=1)
+    hits = sum(1 for d in days if d["status"] == "full")
+    total = sum(d["total_ml"] for d in days)
+    return {"year": year, "month": month, "days": days, "goal_hits": hits, "total_ml": total, "goal_ml": goal}
+
+
+@api.get("/history/year")
+async def history_year(year: int, user: dict = Depends(get_current_user)):
+    start = datetime(year, 1, 1, tzinfo=timezone.utc)
+    end = datetime(year + 1, 1, 1, tzinfo=timezone.utc)
+    by_day = await aggregate_logs_by_day(user["id"], start, end)
+    goal = user.get("daily_goal_ml", 2000)
+    cells = []
+    cur = start.date()
+    while cur < end.date():
+        ml = by_day.get(cur.isoformat(), 0)
+        # intensity 0..4
+        ratio = ml / goal if goal else 0
+        intensity = 0 if ml == 0 else 1 if ratio < 0.5 else 2 if ratio < 0.8 else 3 if ratio < 1 else 4
+        cells.append({"date": cur.isoformat(), "total_ml": ml, "intensity": intensity})
+        cur += timedelta(days=1)
+    total = sum(c["total_ml"] for c in cells)
+    hits = sum(1 for c in cells if c["intensity"] == 4)
+    # best month
+    by_month: dict = {}
+    for c in cells:
+        m = c["date"][:7]
+        by_month[m] = by_month.get(m, 0) + c["total_ml"]
+    best_month = max(by_month.items(), key=lambda x: x[1], default=("", 0))
+    return {"year": year, "cells": cells, "total_ml": total, "goal_hits": hits, "best_month": best_month[0], "best_month_ml": best_month[1]}
+
+
+@api.get("/history/day")
+async def history_day(date: str, user: dict = Depends(get_current_user)):
+    try:
+        d = datetime.fromisoformat(date).date()
+    except Exception:
+        raise HTTPException(status_code=400, detail="date inválida")
+    start = datetime.combine(d, datetime.min.time(), tzinfo=timezone.utc)
+    end = start + timedelta(days=1)
+    logs = await db.water_logs.find(
+        {"user_id": user["id"], "logged_at": {"$gte": start, "$lt": end}}, {"_id": 0}
+    ).sort("logged_at", 1).to_list(length=200)
+    total = sum(l["amount_ml"] for l in logs)
+    goal = user.get("daily_goal_ml", 2000)
+    return {
+        "date": d.isoformat(),
+        "total_ml": total,
+        "goal_ml": goal,
+        "logs": [{"id": l["id"], "amount_ml": l["amount_ml"], "logged_at": l["logged_at"]} for l in logs],
+    }
+
+
+@api.get("/wrapped/weekly")
+async def wrapped_weekly(user: dict = Depends(get_current_user)):
+    """Spotify Wrapped style summary for last completed week."""
+    now = datetime.now(timezone.utc)
+    monday_this = now.date() - timedelta(days=now.weekday())
+    monday_last = monday_this - timedelta(days=7)
+    start = datetime.combine(monday_last, datetime.min.time(), tzinfo=timezone.utc)
+    end = datetime.combine(monday_this, datetime.min.time(), tzinfo=timezone.utc)
+    by_day = await aggregate_logs_by_day(user["id"], start, end)
+    goal = user.get("daily_goal_ml", 2000)
+    days = []
+    for i in range(7):
+        d = (monday_last + timedelta(days=i)).isoformat()
+        days.append({"date": d, "total_ml": by_day.get(d, 0)})
+    total = sum(d["total_ml"] for d in days)
+    days_sorted = sorted(days, key=lambda x: x["total_ml"], reverse=True)
+    top3 = days_sorted[:3]
+    # previous week
+    prev_start = start - timedelta(days=7)
+    prev = await aggregate_logs_by_day(user["id"], prev_start, start)
+    total_prev = sum(prev.values())
+    pct_change = round(((total - total_prev) / total_prev) * 100) if total_prev else 0
+    # missions completed last week
+    missions_done = await db.user_missions.count_documents({
+        "user_id": user["id"], "completed": True,
+        "completed_at": {"$gte": start, "$lt": end},
+    })
+    achievements_done = await db.user_achievements.count_documents({
+        "user_id": user["id"],
+        "unlocked_at": {"$gte": start, "$lt": end},
+    })
+    # League position last week
+    league = await db.league_members.find_one({"user_id": user["id"], "week_start": monday_last.isoformat()}, {"_id": 0})
+    league_position = league.get("final_position") if league else None
+    return {
+        "week_start": monday_last.isoformat(),
+        "total_ml": total,
+        "pct_change_vs_prev": pct_change,
+        "top3_days": top3,
+        "missions_completed": missions_done,
+        "achievements_unlocked": achievements_done,
+        "league_position": league_position,
+        "current_streak": user.get("current_streak", 0),
+        "level": user.get("level", 1),
+        "level_info": level_name(user.get("level", 1)),
+        "name": user["name"],
+    }
+
+
+@api.get("/users/me/export")
+async def export_me(user: dict = Depends(get_current_user)):
+    logs = await db.water_logs.find({"user_id": user["id"]}, {"_id": 0}).sort("logged_at", 1).to_list(length=100000)
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["id", "amount_ml", "logged_at"])
+    for l in logs:
+        w.writerow([l["id"], l["amount_ml"], l["logged_at"].isoformat() if hasattr(l["logged_at"], "isoformat") else l["logged_at"]])
+    buf.seek(0)
+    return StreamingResponse(
+        iter([buf.getvalue()]),
+        media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="hydroquest_{user["username"]}.csv"'},
+    )
+
+
+@api.delete("/users/me")
+async def delete_me(user: dict = Depends(get_current_user)):
+    uid = user["id"]
+    await db.users.delete_one({"id": uid})
+    await db.water_logs.delete_many({"user_id": uid})
+    await db.user_missions.delete_many({"user_id": uid})
+    await db.user_achievements.delete_many({"user_id": uid})
+    await db.league_members.delete_many({"user_id": uid})
+    await db.friendships.delete_many({"$or": [{"requester_id": uid}, {"receiver_id": uid}]})
+    await db.duels.delete_many({"$or": [{"challenger_id": uid}, {"opponent_id": uid}]})
+    await db.notifications.delete_many({"user_id": uid})
+    await db.push_tokens.delete_many({"user_id": uid})
+    return {"ok": True}
+
+
+@api.put("/users/me/notif")
+async def update_notif_settings(payload: NotifSettingsIn, user: dict = Depends(get_current_user)):
+    update = {k: v for k, v in payload.dict(exclude_unset=True).items() if v is not None}
+    if update:
+        await db.users.update_one({"id": user["id"]}, {"$set": update})
+    return {"ok": True}
+
+
+@api.put("/users/me/avatar")
+async def update_avatar(payload: AvatarIn, user: dict = Depends(get_current_user)):
+    update = {}
+    if payload.avatar_id:
+        update["avatar_id"] = payload.avatar_id
+    if payload.avatar_b64:
+        update["avatar_b64"] = payload.avatar_b64[:300000]  # cap ~300kb
+    if update:
+        await db.users.update_one({"id": user["id"]}, {"$set": update})
+    return {"ok": True}
+
+
 # ----- WebSocket -----
 @api.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket, token: str = Query(...)):
@@ -1711,14 +2147,14 @@ async def on_startup():
     await db.user_missions.create_index([("user_id", 1), ("week_start", 1)])
     await db.user_achievements.create_index([("user_id", 1), ("achievement_id", 1)], unique=True)
     await db.league_members.create_index([("user_id", 1), ("week_start", 1)], unique=True)
-    # Phase 3 indexes
     await db.friendships.create_index([("requester_id", 1), ("receiver_id", 1)], unique=True)
     await db.friendships.create_index([("receiver_id", 1), ("status", 1)])
     await db.duels.create_index([("challenger_id", 1), ("status", 1)])
     await db.duels.create_index([("opponent_id", 1), ("status", 1)])
     await db.notifications.create_index([("user_id", 1), ("created_at", -1)])
     await db.push_tokens.create_index("user_id", unique=True)
-    logger.info("HydroQuest API ready (Phase 3)")
+    asyncio.create_task(smart_push_loop())
+    logger.info("HydroQuest API ready (Phase 4)")
 
 
 @app.on_event("shutdown")

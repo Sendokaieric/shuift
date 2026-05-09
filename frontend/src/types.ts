@@ -18,6 +18,11 @@ export type User = {
   city: string | null;
   onboarded: boolean;
   created_at: string;
+  notif_water?: boolean;
+  notif_social?: boolean;
+  notif_gamification?: boolean;
+  notif_tone?: "motivational" | "funny" | "direct";
+  notif_frequency_min?: number;
 };
 
 export type WaterLog = {

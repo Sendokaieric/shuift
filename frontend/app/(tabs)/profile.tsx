@@ -143,6 +143,16 @@ export default function Profile() {
           </Text>
         </View>
 
+        <TouchableOpacity
+          testID="open-settings"
+          onPress={() => router.push("/settings")}
+          style={[styles.row, { backgroundColor: c.card, borderColor: c.border }]}
+        >
+          <Ionicons name="settings-outline" size={24} color={c.brand.purple} />
+          <Text style={[styles.rowText, { color: c.text }]}>Configurações & FAQ</Text>
+          <Ionicons name="chevron-forward" size={20} color={c.textMuted} />
+        </TouchableOpacity>
+
         <GradientButton
           testID="logout-btn"
           title="Sair da conta"

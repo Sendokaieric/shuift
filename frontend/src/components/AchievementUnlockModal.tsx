@@ -1,4 +1,4 @@
-import React, { useEffect } from "react";
+import React, { useEffect, useRef } from "react";
 import { View, Text, StyleSheet, Pressable, Modal } from "react-native";
 import Animated, {
   useSharedValue,
@@ -14,6 +14,7 @@ import { LinearGradient } from "expo-linear-gradient";
 import { FONTS } from "../theme";
 import type { Achievement } from "../types";
 import { RARITY_COLORS } from "../types";
+import { ShareCardRef, captureAndShare } from "./ShareCard";
 
 const Particle = ({ delay, x, y }: { delay: number; x: number; y: number }) => {
   const scale = useSharedValue(0);
@@ -44,6 +45,7 @@ type Props = { achievement: Achievement | null; onClose: () => void };
 export default function AchievementUnlockModal({ achievement, onClose }: Props) {
   const dropY = useSharedValue(-300);
   const glow = useSharedValue(0);
+  const shotRef = useRef<any>(null);
 
   useEffect(() => {
     if (achievement) {
@@ -94,11 +96,31 @@ export default function AchievementUnlockModal({ achievement, onClose }: Props) 
               <Text style={styles.rarityText}>{achievement.rarity.toUpperCase()}</Text>
             </View>
             <Text style={styles.xp}>+{achievement.xp_reward} XP ⭐</Text>
-            <Pressable testID="achievement-close" style={styles.btn} onPress={onClose}>
-              <Text style={styles.btnText}>Incrível! 🎉</Text>
-            </Pressable>
+            <View style={{ flexDirection: "row", gap: 10, marginTop: 24 }}>
+              <Pressable
+                testID="achievement-share"
+                style={[styles.btn, { backgroundColor: rarityColor }]}
+                onPress={() => captureAndShare(shotRef, "hydroquest_ach.png")}
+              >
+                <Text style={[styles.btnText, { color: "#fff" }]}>📤 Compartilhar</Text>
+              </Pressable>
+              <Pressable testID="achievement-close" style={styles.btn} onPress={onClose}>
+                <Text style={styles.btnText}>Incrível! 🎉</Text>
+              </Pressable>
+            </View>
           </LinearGradient>
         </Animated.View>
+        <View style={{ position: "absolute", left: -1000, top: -1000 }}>
+          <ShareCardRef
+            ref={shotRef}
+            type="achievement"
+            title={achievement.title}
+            subtitle={achievement.description}
+            bigText={`+${achievement.xp_reward} XP`}
+            bigEmoji={achievement.icon}
+            colors={[rarityColor, "#1E293B"]}
+          />
+        </View>
       </View>
     </Modal>
   );
@@ -153,11 +175,10 @@ const styles = StyleSheet.create({
   rarityText: { color: "#fff", fontFamily: FONTS.black, fontSize: 11, letterSpacing: 1.5 },
   xp: { color: "#F59E0B", fontFamily: FONTS.black, fontSize: 22, marginTop: 16 },
   btn: {
-    marginTop: 24,
     backgroundColor: "rgba(255,255,255,0.95)",
-    paddingHorizontal: 32,
-    paddingVertical: 14,
+    paddingHorizontal: 20,
+    paddingVertical: 12,
     borderRadius: 999,
   },
-  btnText: { color: "#0F172A", fontFamily: FONTS.black, fontSize: 16 },
+  btnText: { color: "#0F172A", fontFamily: FONTS.black, fontSize: 14 },
 });
