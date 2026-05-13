@@ -16,6 +16,7 @@ import { ThemeProvider, useTheme } from "../src/ThemeContext";
 import { RewardsProvider } from "../src/RewardsContext";
 import { wsClient } from "../src/ws";
 import { registerForPushNotifications } from "../src/push";
+import OfflineBanner from "../src/components/OfflineBanner";
 
 function WSAndPushBoot() {
   const { user } = useAuth();
@@ -47,6 +48,7 @@ function RootStack() {
           animation: "slide_from_right",
         }}
       />
+      <OfflineBanner />
     </View>
   );
 }

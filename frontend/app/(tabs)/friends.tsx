@@ -16,6 +16,8 @@ import { FONTS } from "../../src/theme";
 import GroupCard from "../../src/components/GroupCard";
 import type { GroupSummary } from "../../src/components/GroupCard";
 import JoinGroupModal from "../../src/components/JoinGroupModal";
+import EmptyState from "../../src/components/EmptyState";
+import TooltipBubble from "../../src/components/TooltipBubble";
 
 type RankingMember = {
   id: string; name: string; username: string; level: number;
@@ -199,6 +201,13 @@ export default function Friends() {
             >
               <Ionicons name="person-add" size={16} color="#fff" />
               <Text style={styles.addBtnText}>Adicionar</Text>
+              <TooltipBubble
+                storageKey="friends_add_btn_v1"
+                title="Convide seus amigos!"
+                message="Adicione amigos pelo @ ou via QR code para competir e duelar 💪"
+                position="bottom"
+                arrowOffset={20}
+              />
             </TouchableOpacity>
           ) : (
             <View style={{ flexDirection: "row", gap: 6 }}>
@@ -241,19 +250,14 @@ export default function Friends() {
         {mode === "groups" ? (
           <>
             {groups.length === 0 ? (
-              <View style={styles.empty}>
-                <Text style={[styles.emptyTitle, { color: c.text }]}>Sem grupos ainda</Text>
-                <Text style={[styles.emptyText, { color: c.textMuted }]}>
-                  Crie um desafio em grupo ou entre com um código de convite.{"\n"}Vocês contribuem juntos para uma meta coletiva 💪
-                </Text>
-                <TouchableOpacity
-                  testID="cta-create-group"
-                  onPress={() => router.push("/group/create" as any)}
-                  style={[styles.bigBtn, { backgroundColor: c.brand.primary, marginTop: 16, alignSelf: "stretch" }]}
-                >
-                  <Text style={styles.bigBtnText}>+ Criar desafio</Text>
-                </TouchableOpacity>
-              </View>
+              <EmptyState
+                emoji="💪"
+                title="Sem grupos ainda"
+                message="Crie um desafio em grupo ou entre com um código de convite. Vocês contribuem juntos para uma meta coletiva!"
+                ctaLabel="+ Criar desafio"
+                onCta={() => router.push("/group/create" as any)}
+                testID="empty-groups"
+              />
             ) : (
               groups.map((g) => <GroupCard key={g.id} g={g} onPress={() => router.push(`/group/${g.id}` as any)} />)
             )}
@@ -335,12 +339,14 @@ export default function Friends() {
             ) : null}
 
             {ranking.length === 1 ? (
-              <View style={styles.empty}>
-                <Text style={[styles.emptyTitle, { color: c.text }]}>Você está sozinho aqui</Text>
-                <Text style={[styles.emptyText, { color: c.textMuted }]}>
-                  Adicione amigos para ver o ranking competitivo!
-                </Text>
-              </View>
+              <EmptyState
+                emoji="💧"
+                title="Você está sozinho aqui"
+                message="Convide seus amigos e mostre quem é o mais hidratado 💪"
+                ctaLabel="+ Adicionar amigo"
+                onCta={() => setAddOpen(true)}
+                testID="empty-friends"
+              />
             ) : null}
           </>
         ) : (
@@ -372,6 +378,15 @@ function DuelsTab({ c, active, pending, history, stats, onAccept, onDecline, onC
       <TouchableOpacity testID="create-duel-btn" onPress={onCreate} style={[styles.bigBtn, { backgroundColor: c.brand.coral }]}>
         <Text style={styles.bigBtnText}>+ Criar duelo ⚔️</Text>
       </TouchableOpacity>
+
+      {active.length === 0 && pending.length === 0 ? (
+        <EmptyState
+          emoji="🥊"
+          title="Nenhum duelo ativo"
+          message="Desafie um amigo para um duelo 1×1 e mostre quem é o mais hidratado!"
+          testID="empty-duels"
+        />
+      ) : null}
 
       {active.length > 0 ? (
         <>

@@ -111,6 +111,18 @@ user_problem_statement: |
   pesado) ficou para próxima sessão.
 
 backend:
+  - task: "Phase 5B — No backend changes (frontend polishing only)"
+    implemented: true
+    working: true
+    file: "/app/backend/server.py"
+    stuck_count: 0
+    priority: "low"
+    needs_retesting: false
+    status_history:
+      - working: true
+        agent: "main"
+        comment: "Bloco 5B did not touch the backend. No retest required."
+
   - task: "Phase 5 — Avatars & Themes catalog endpoints"
     implemented: true
     working: true
@@ -381,6 +393,30 @@ frontend:
       - working: "NA"
         agent: "main"
         comment: "/avatars and /themes routes accessible from Settings. ThemeContext exposes setColorTheme that updates brand.primary live. Awaiting user permission before frontend test."
+
+  - task: "Phase 5B — Polishing: Skeletons, Optimistic UI, EmptyStates, OfflineBanner, WaveBackground, Tooltips, Cache, Sobre section"
+    implemented: true
+    working: "NA"
+    file: "/app/frontend/app/(tabs)/home.tsx"
+    stuck_count: 0
+    priority: "medium"
+    needs_retesting: false
+    status_history:
+      - working: "NA"
+        agent: "main"
+        comment: |
+          Bloco 5B (frontend polishing):
+          - Optimistic UI: water log appears in today total instantly, reverts on error.
+          - AsyncStorage cache hydrates Home (today + levelInfo) before network.
+          - WaveBackground: 2 SVG layers, Reanimated, sutil.
+          - OfflineBanner: NetInfo-driven, mounted in _layout.
+          - EmptyState: replaces ad-hoc empty views in Friends (sem amigos/sem grupos/sem duelos).
+          - TooltipBubble: first-time coachmark on "Adicionar" button (Friends).
+          - Skeleton + SkeletonRow components ready for future loading states.
+          - Settings → SOBRE section (versão, Termos, Privacidade, Avaliar, Suporte) via Linking.
+          - app.json: name HydroQuest, slug hydroquest, bundleId app.hydroquest, iOS Info.plist usage descriptions + Android permissions (LOCATION/CAMERA/POST_NOTIFICATIONS/VIBRATE).
+          - Widget code-stub at /app/frontend/src/widget.ts documenting EAS-build path.
+          Awaiting user permission before frontend agent test.
 
   - task: "Phase 5 — Friends tab Amigos/Grupos toggle + Group create/detail screens"
     implemented: true

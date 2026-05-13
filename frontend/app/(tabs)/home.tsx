@@ -11,6 +11,7 @@ import {
   KeyboardAvoidingView,
   Pressable,
   RefreshControl,
+  Alert,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
@@ -30,6 +31,10 @@ import GradientButton from "../../src/components/GradientButton";
 import FloatingXP from "../../src/components/FloatingXP";
 import WeatherCard, { type WeatherData } from "../../src/components/WeatherCard";
 import { loadWeather } from "../../src/weather";
+import WaveBackground from "../../src/components/WaveBackground";
+import Skeleton from "../../src/components/Skeleton";
+import { cacheGet, cacheSet } from "../../src/cache";
+import { isOnline } from "../../src/components/OfflineBanner";
 
 const QUICK_AMOUNTS = [
   { ml: 250, label: "Copo", emoji: "🥛" },
@@ -62,6 +67,14 @@ export default function Home() {
   const [refreshing, setRefreshing] = useState(false);
 
   const load = useCallback(async () => {
+    // Hydrate from cache while the network call is in flight
+    cacheGet<TodayResponse>("today", 12 * 60 * 60 * 1000).then((cached) => {
+      if (cached) setToday((prev) => prev ?? cached);
+    });
+    cacheGet<LevelInfo>("levelInfo", 12 * 60 * 60 * 1000).then((cached) => {
+      if (cached) setLevelInfo((prev) => prev ?? cached);
+    });
+    if (!isOnline()) return; // offline: keep cached UI
     try {
       const [t, lvl, feat, risk, unread, rk, duels] = await Promise.all([
         api<TodayResponse>("/water/today"),
@@ -79,6 +92,9 @@ export default function Home() {
       setUnreadCount(unread.unread_count);
       setTopRanking(rk.ranking.slice(0, 3));
       setActiveDuel(duels.duels[0] || null);
+      // Persist
+      cacheSet("today", t);
+      cacheSet("levelInfo", lvl);
     } catch (e) {
       // ignore
     }
@@ -117,7 +133,25 @@ export default function Home() {
 
   const handleLog = async (ml: number) => {
     if (!ml || ml <= 0) return;
+    // Optimistic UI: update local total immediately
+    const prevToday = today;
+    if (today) {
+      setToday({
+        ...today,
+        total_ml: today.total_ml + ml,
+        percent: today.goal_ml ? Math.min(100, Math.round(((today.total_ml + ml) / today.goal_ml) * 100)) : 0,
+        logs: [
+          { id: `tmp-${Date.now()}`, amount_ml: ml, logged_at: new Date().toISOString() } as any,
+          ...today.logs,
+        ],
+      });
+    }
     setLoading(true);
+    if (Platform.OS !== "web") {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    }
+    setSheetOpen(false);
+    setCustomAmount("");
     try {
       const res = await api<WaterLogResult>(
         "/water/log",
@@ -128,8 +162,6 @@ export default function Home() {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
       }
       setFloatingXP(`+${res.xp_gained} XP ⭐`);
-      setSheetOpen(false);
-      setCustomAmount("");
       await load();
       // Trigger reward modals
       if (res.leveled_up) {
@@ -137,11 +169,12 @@ export default function Home() {
       }
       if (res.new_achievements && res.new_achievements.length > 0) {
         res.new_achievements.forEach((a) => queueAchievement(a));
-        // mark seen on backend
         api("/achievements/seen", { method: "POST" }).catch(() => {});
       }
     } catch (e: any) {
-      // silent fail
+      // Revert optimistic update on failure
+      if (prevToday) setToday(prevToday);
+      Alert.alert("Ops 💧", "Não conseguimos salvar. Tente novamente.");
     } finally {
       setLoading(false);
     }
@@ -163,6 +196,7 @@ export default function Home() {
 
   return (
     <SafeAreaView style={[styles.safe, { backgroundColor: c.bg }]} testID="home-screen">
+      <WaveBackground />
       <ScrollView
         contentContainerStyle={styles.container}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={c.brand.cyan} />}

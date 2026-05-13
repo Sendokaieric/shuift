@@ -1,10 +1,12 @@
-import React, { useEffect, useState } from "react";
-import { View, Text, StyleSheet, ScrollView, TouchableOpacity, Switch, Alert, Platform } from "react-native";
+import { useEffect, useState } from "react";
+import { View, Text, StyleSheet, ScrollView, TouchableOpacity, Switch, Alert, Platform, Linking } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import * as Sharing from "expo-sharing";
 import * as FileSystem from "expo-file-system";
+import Constants from "expo-constants";
+import React from "react";
 import { useTheme } from "../src/ThemeContext";
 import { useAuth } from "../src/AuthContext";
 import { useRewards } from "../src/RewardsContext";
@@ -126,6 +128,48 @@ export default function Settings() {
         <Row c={c} icon="sparkles" label="Ver meu Wrapped semanal" onPress={showWrapped} testID="open-wrapped" />
         <Row c={c} icon="help-circle" label="FAQ & Ajuda" onPress={() => router.push("/faq")} />
         <Row c={c} icon="trash" label="Excluir conta" onPress={deleteAccount} danger testID="delete-account" />
+
+        <Text style={[styles.section, { color: c.textMuted, marginTop: 24 }]}>SOBRE</Text>
+        <Row
+          c={c}
+          icon="information-circle"
+          label="HydroQuest"
+          sub={`Versão ${Constants.expoConfig?.version || "1.0.0"}`}
+        />
+        <Row
+          c={c}
+          icon="document-text"
+          label="Termos de uso"
+          onPress={() => Linking.openURL("https://hydroquest.app/terms").catch(() => {})}
+          testID="open-terms"
+        />
+        <Row
+          c={c}
+          icon="lock-closed"
+          label="Política de privacidade"
+          onPress={() => Linking.openURL("https://hydroquest.app/privacy").catch(() => {})}
+          testID="open-privacy"
+        />
+        <Row
+          c={c}
+          icon="star"
+          label="Avaliar o app"
+          onPress={() => {
+            const url = Platform.OS === "ios"
+              ? "https://apps.apple.com/app/idXXXXXXXX"
+              : "https://play.google.com/store/apps/details?id=app.hydroquest";
+            Linking.openURL(url).catch(() => {});
+          }}
+          testID="rate-app"
+        />
+        <Row
+          c={c}
+          icon="mail"
+          label="Contato / Suporte"
+          sub="suporte@hydroquest.app"
+          onPress={() => Linking.openURL("mailto:suporte@hydroquest.app").catch(() => {})}
+          testID="open-support"
+        />
       </ScrollView>
     </SafeAreaView>
   );
