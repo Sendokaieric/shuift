@@ -11,7 +11,13 @@ import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { StatusBar } from "expo-status-bar";
 import { View, ActivityIndicator, StyleSheet } from "react-native";
 import { useEffect } from "react";
-import { Ionicons } from "@expo/vector-icons";
+import {
+  Ionicons,
+  MaterialCommunityIcons,
+  FontAwesome,
+  Feather,
+  MaterialIcons,
+} from "@expo/vector-icons";
 import { AuthProvider, useAuth } from "../src/AuthContext";
 import { ThemeProvider, useTheme } from "../src/ThemeContext";
 import { RewardsProvider } from "../src/RewardsContext";
@@ -26,8 +32,13 @@ function WSAndPushBoot() {
     if (user) {
       wsClient.connect();
       registerForPushNotifications().catch(() => {});
-      // Apply persisted color theme from server
-      if (user.color_theme && (user.color_theme === "green" || user.color_theme === "blue" || user.color_theme === "purple" || user.color_theme === "gold")) {
+      if (
+        user.color_theme &&
+        (user.color_theme === "green" ||
+          user.color_theme === "blue" ||
+          user.color_theme === "purple" ||
+          user.color_theme === "gold")
+      ) {
         setColorTheme(user.color_theme);
       }
     } else {
@@ -55,17 +66,29 @@ function RootStack() {
 }
 
 export default function RootLayout() {
-  // Load fonts in background — don't block UI rendering.
-  // We explicitly load Ionicons.font here because some Android devices
-  // (especially Expo Go on Samsung One UI) fail to lazy-load the icon
-  // font, leaving icons invisible across the whole app.
-  useFonts({
+  // Pre-load BOTH text fonts and ALL vector-icon font families. We GATE
+  // the initial render until fonts are ready because some Android devices
+  // (especially Samsung One UI on Expo Go) won't re-render text once a
+  // font finishes loading after the first paint, leaving icons invisible.
+  const [fontsLoaded, fontError] = useFonts({
     Nunito_400Regular,
     Nunito_600SemiBold,
     Nunito_700Bold,
     Nunito_900Black,
     ...Ionicons.font,
+    ...MaterialCommunityIcons.font,
+    ...MaterialIcons.font,
+    ...FontAwesome.font,
+    ...Feather.font,
   });
+
+  if (!fontsLoaded && !fontError) {
+    return (
+      <View style={[styles.root, styles.center, { backgroundColor: "#0B1220" }]}>
+        <ActivityIndicator size="large" color="#00C9B1" />
+      </View>
+    );
+  }
 
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
@@ -83,4 +106,5 @@ export default function RootLayout() {
 
 const styles = StyleSheet.create({
   root: { flex: 1 },
+  center: { alignItems: "center", justifyContent: "center" },
 });
