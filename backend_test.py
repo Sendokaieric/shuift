@@ -1,315 +1,397 @@
+"""HydroQuest Phase 5 Backend E2E Test Suite.
+
+Tests the new endpoints added in Bloco 5A:
+  - /api/avatars (catalog + unlock state)
+  - /api/themes  (catalog + unlock state)
+  - /api/users/me/color-theme (PUT)
+  - /api/users/me/avatar (PUT, unlock enforcement)
+  - /api/weather (OpenWeatherMap integration, cache, factor)
+  - /api/groups/* (create, join, mine, detail, feed, leave)
+  - regression smoke on /api/water/log
 """
-Phase 4 E2E Backend Tests for HydroQuest.
-Tests the new endpoints introduced in Phase 4 only.
-"""
-import os
+
+from __future__ import annotations
+
 import sys
-import json
-import time
 import uuid
+import traceback
+from typing import Any, Dict, List
+
 import requests
-from datetime import datetime, timezone
 
-BASE_URL = "https://hydro-foundation.preview.emergentagent.com/api"
+# ---------- Setup ----------
+FRONTEND_ENV = "/app/frontend/.env"
+BACKEND_URL = None
+with open(FRONTEND_ENV, "r") as f:
+    for line in f:
+        if line.startswith("EXPO_PUBLIC_BACKEND_URL="):
+            BACKEND_URL = line.split("=", 1)[1].strip().strip('"')
+            break
 
-# colors
-G = "\033[92m"
-R = "\033[91m"
-Y = "\033[93m"
-B = "\033[94m"
-N = "\033[0m"
+assert BACKEND_URL, "EXPO_PUBLIC_BACKEND_URL not found"
+API = BACKEND_URL.rstrip("/") + "/api"
+print(f"[setup] API base: {API}")
 
-results = []
-
-
-def log(ok, name, detail=""):
-    tag = f"{G}PASS{N}" if ok else f"{R}FAIL{N}"
-    print(f"[{tag}] {name}{(' — ' + detail) if detail else ''}")
-    results.append((ok, name, detail))
+results: List[Dict[str, Any]] = []
+failures: List[str] = []
 
 
-def request(method, path, token=None, **kw):
-    headers = kw.pop("headers", {})
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    return requests.request(method, BASE_URL + path, headers=headers, timeout=30, **kw)
+def record(name: str, passed: bool, detail: str = ""):
+    status = "PASS" if passed else "FAIL"
+    line = f"[{status}] {name}" + (f" — {detail}" if detail else "")
+    print(line)
+    results.append({"name": name, "passed": passed, "detail": detail})
+    if not passed:
+        failures.append(line)
 
 
-def register_fresh_user(prefix="qa"):
-    email = f"{prefix}_{uuid.uuid4().hex[:10]}@hydroquest.app"
-    pw = "Hydro1234!"
-    r = request("POST", "/auth/register", json={"email": email, "password": pw, "name": "Maria QA"})
+def auth_headers(token: str) -> Dict[str, str]:
+    return {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+
+
+def register_user(name_seed: str) -> Dict[str, Any]:
+    suffix = uuid.uuid4().hex[:8]
+    email = f"phase5.{name_seed}.{suffix}@hydroquest.app"
+    payload = {"email": email, "password": "Test1234!", "name": f"Phase5 {name_seed.title()}"}
+    r = requests.post(f"{API}/auth/register", json=payload, timeout=15)
     if r.status_code != 200:
-        raise RuntimeError(f"register failed: {r.status_code} {r.text}")
-    data = r.json()
-    return email, pw, data["token"], data["user"]
+        raise RuntimeError(f"register failed [{r.status_code}]: {r.text[:200]}")
+    body = r.json()
+    return {"token": body["token"], "user": body["user"], "email": email}
 
 
-def onboard(token, tz=-180):
-    r = request("POST", "/users/onboarding", token=token, json={
-        "weight_kg": 70, "activity_level": "moderate",
-        "wake_time": "07:00", "sleep_time": "23:00",
-        "tz_offset_minutes": tz,
-    })
-    return r
+def onboard_user(token: str) -> Dict[str, Any]:
+    payload = {
+        "weight_kg": 70,
+        "activity_level": "moderate",
+        "tz_offset_minutes": -180,
+    }
+    r = requests.post(f"{API}/users/onboarding", json=payload, headers=auth_headers(token), timeout=15)
+    assert r.status_code == 200, f"onboarding failed: {r.status_code} {r.text[:200]}"
+    return r.json()
 
 
-def seed_logs(token, amounts=(250, 300, 400)):
-    ids = []
-    for a in amounts:
-        r = request("POST", "/water/log", token=token, json={"amount_ml": a})
-        if r.status_code == 200:
-            ids.append(r.json()["log"]["id"])
-        else:
-            raise RuntimeError(f"seed log failed: {r.status_code} {r.text}")
-    return ids
+def main():
+    print("\n=== Phase 5 E2E ===\n")
+
+    try:
+        a = register_user("alice")
+        b = register_user("bruno")
+        c = register_user("carla")
+        d = register_user("diego")
+        record("auth.register x4", True,
+               f"A:{a['user']['id'][:8]} B:{b['user']['id'][:8]} C:{c['user']['id'][:8]} D:{d['user']['id'][:8]}")
+    except Exception as e:
+        record("auth.register x4", False, str(e))
+        return
+
+    for label, u in (("A", a), ("B", b), ("C", c), ("D", d)):
+        try:
+            user_after = onboard_user(u["token"])
+            u["user"] = user_after
+            record(f"onboarding.{label}", True, f"daily_goal_ml={user_after.get('daily_goal_ml')}")
+        except Exception as e:
+            record(f"onboarding.{label}", False, str(e))
+            return
+
+    # ---------- 1. Avatars catalog ----------
+    try:
+        r = requests.get(f"{API}/avatars", headers=auth_headers(a["token"]), timeout=10)
+        assert r.status_code == 200, f"status={r.status_code} body={r.text[:200]}"
+        body = r.json()
+        avatars = body.get("avatars")
+        metrics = body.get("metrics")
+        assert isinstance(avatars, list) and len(avatars) == 8, f"expected 8 avatars, got {len(avatars) if avatars else 0}"
+        required_keys = {"id", "label", "icon", "description", "unlock_type", "unlock_value", "unlocked", "selected"}
+        for av in avatars:
+            missing = required_keys - set(av.keys())
+            assert not missing, f"avatar {av.get('id')} missing keys {missing}"
+        unlocked = [av for av in avatars if av["unlocked"]]
+        assert len(unlocked) == 1 and unlocked[0]["id"] == "drop", \
+            f"only drop should be unlocked, got {[u['id'] for u in unlocked]}"
+        selected = [av for av in avatars if av["selected"]]
+        assert len(selected) == 1 and selected[0]["id"] == "drop", \
+            f"default selected should be drop, got {[s['id'] for s in selected]}"
+        assert isinstance(metrics, dict), "metrics missing"
+        for mk in ("level", "longest_streak", "missions_completed", "epic_achievements", "max_league"):
+            assert mk in metrics, f"metrics missing {mk}"
+        record("GET /api/avatars", True, "8 avatars; only drop unlocked; metrics keys ok")
+    except Exception as e:
+        record("GET /api/avatars", False, str(e))
+
+    # ---------- 2. Themes catalog ----------
+    try:
+        r = requests.get(f"{API}/themes", headers=auth_headers(a["token"]), timeout=10)
+        assert r.status_code == 200, f"status={r.status_code}"
+        body = r.json()
+        themes = body.get("themes")
+        assert isinstance(themes, list) and len(themes) == 4, \
+            f"expected 4 themes, got {len(themes) if themes else 0}"
+        ids = sorted([t["id"] for t in themes])
+        assert ids == ["blue", "gold", "green", "purple"], f"bad theme ids: {ids}"
+        unlocked_ids = [t["id"] for t in themes if t["unlocked"]]
+        assert unlocked_ids == ["green"], f"only green should be unlocked, got {unlocked_ids}"
+        record("GET /api/themes", True, "4 themes; only green unlocked")
+    except Exception as e:
+        record("GET /api/themes", False, str(e))
+
+    try:
+        r = requests.put(f"{API}/users/me/color-theme", json={"color_theme": "blue"},
+                         headers=auth_headers(a["token"]), timeout=10)
+        assert r.status_code == 403, f"expected 403 got {r.status_code}: {r.text[:200]}"
+        body = r.json()
+        assert body.get("detail") == "Tema bloqueado", f"bad detail: {body}"
+        record("PUT /color-theme blue (locked)", True, "403 'Tema bloqueado'")
+    except Exception as e:
+        record("PUT /color-theme blue (locked)", False, str(e))
+
+    try:
+        r = requests.put(f"{API}/users/me/color-theme", json={"color_theme": "green"},
+                         headers=auth_headers(a["token"]), timeout=10)
+        assert r.status_code == 200, f"expected 200 got {r.status_code}: {r.text[:200]}"
+        body = r.json()
+        assert body.get("ok") is True and body.get("color_theme") == "green", f"bad body: {body}"
+        record("PUT /color-theme green", True, "200 ok")
+    except Exception as e:
+        record("PUT /color-theme green", False, str(e))
+
+    try:
+        r = requests.put(f"{API}/users/me/color-theme", json={"color_theme": "rainbow"},
+                         headers=auth_headers(a["token"]), timeout=10)
+        assert r.status_code == 422, f"expected 422 got {r.status_code}: {r.text[:200]}"
+        record("PUT /color-theme rainbow (invalid)", True, "422")
+    except Exception as e:
+        record("PUT /color-theme rainbow (invalid)", False, str(e))
+
+    # ---------- 3. Avatar update enforcement ----------
+    try:
+        r = requests.put(f"{API}/users/me/avatar", json={"avatar_id": "shark"},
+                         headers=auth_headers(a["token"]), timeout=10)
+        assert r.status_code == 403, f"expected 403 got {r.status_code}: {r.text[:200]}"
+        body = r.json()
+        assert body.get("detail") == "Avatar bloqueado", f"bad detail: {body}"
+        record("PUT /avatar shark (locked)", True, "403 'Avatar bloqueado'")
+    except Exception as e:
+        record("PUT /avatar shark (locked)", False, str(e))
+
+    try:
+        r = requests.put(f"{API}/users/me/avatar", json={"avatar_id": "drop"},
+                         headers=auth_headers(a["token"]), timeout=10)
+        assert r.status_code == 200, f"expected 200 got {r.status_code}: {r.text[:200]}"
+        body = r.json()
+        assert body.get("ok") is True, f"bad body: {body}"
+        record("PUT /avatar drop", True, "200 ok")
+    except Exception as e:
+        record("PUT /avatar drop", False, str(e))
+
+    try:
+        r = requests.get(f"{API}/avatars", headers=auth_headers(a["token"]), timeout=10)
+        body = r.json()
+        sel = [av for av in body["avatars"] if av["selected"]]
+        assert len(sel) == 1 and sel[0]["id"] == "drop", \
+            f"selected not reflecting drop: {[(s['id'], s['selected']) for s in body['avatars']]}"
+        record("GET /avatars reflects selected:drop", True)
+    except Exception as e:
+        record("GET /avatars reflects selected:drop", False, str(e))
+
+    # ---------- 4. Weather endpoint ----------
+    try:
+        r = requests.get(f"{API}/weather", params={"lat": -23.55, "lon": -46.63},
+                         headers=auth_headers(a["token"]), timeout=20)
+        assert r.status_code == 200, f"status={r.status_code} body={r.text[:200]}"
+        body = r.json()
+        assert body.get("available") is True, f"available!=True: {body}"
+        for k in ("city", "temp", "feels_like", "humidity", "icon_code", "description",
+                  "base_goal_ml", "adjusted_goal_ml", "goal_factor", "is_hot", "is_very_hot"):
+            assert k in body, f"missing key {k}: {body}"
+        gf = body["goal_factor"]
+        assert gf in (1.0, 1.05, 1.10, 1.15, 1.20), f"unexpected goal_factor: {gf}"
+        expected_adj = round(body["base_goal_ml"] * gf)
+        assert abs(body["adjusted_goal_ml"] - expected_adj) <= 1, \
+            f"adjusted_goal_ml mismatch: {body['adjusted_goal_ml']} vs {expected_adj}"
+        record("GET /weather lat/lon", True,
+               f"city={body['city']} temp={body['temp']} factor={gf} base={body['base_goal_ml']} adj={body['adjusted_goal_ml']}")
+    except Exception as e:
+        record("GET /weather lat/lon", False, str(e))
+
+    try:
+        r = requests.get(f"{API}/weather", headers=auth_headers(a["token"]), timeout=20)
+        assert r.status_code == 200, f"status={r.status_code} body={r.text[:200]}"
+        body = r.json()
+        assert body.get("available") is True, f"available!=True: {body}"
+        record("GET /weather (cached)", True, f"city={body.get('city')}")
+    except Exception as e:
+        record("GET /weather (cached)", False, str(e))
+
+    # ---------- 5. Group challenges ----------
+    a_goal = a["user"].get("daily_goal_ml")
+    b_goal = b["user"].get("daily_goal_ml")
+
+    group_id = None
+    invite_code = None
+    try:
+        r = requests.post(f"{API}/groups/create",
+                          json={"name": "Test Squad", "duration_days": 7,
+                                "member_ids": [b["user"]["id"]]},
+                          headers=auth_headers(a["token"]), timeout=15)
+        assert r.status_code == 200, f"status={r.status_code} body={r.text[:200]}"
+        body = r.json()
+        group_id = body.get("id")
+        invite_code = body.get("invite_code")
+        assert group_id, "missing id"
+        assert invite_code and invite_code.startswith("HYDRO"), f"bad invite_code: {invite_code}"
+        expected_goal = (a_goal + b_goal) * 7
+        assert body["goal_total_ml"] == expected_goal, \
+            f"goal_total_ml mismatch: {body['goal_total_ml']} vs expected {expected_goal} (a={a_goal} b={b_goal})"
+        assert body["status"] == "active"
+        assert body["percent"] == 0
+        member_ids = {m["user_id"] for m in body["members"]}
+        assert {a["user"]["id"], b["user"]["id"]} <= member_ids, \
+            f"members missing A or B: {member_ids}"
+        record("POST /groups/create", True,
+               f"id={group_id[:8]} code={invite_code} goal={expected_goal}")
+    except Exception as e:
+        record("POST /groups/create", False, str(e))
+
+    if invite_code:
+        try:
+            r = requests.post(f"{API}/groups/join", json={"invite_code": invite_code},
+                              headers=auth_headers(c["token"]), timeout=15)
+            assert r.status_code == 200, f"status={r.status_code} body={r.text[:200]}"
+            body = r.json()
+            assert len(body["members"]) == 3, f"expected 3 members, got {len(body['members'])}"
+            record("POST /groups/join (C)", True, "members=3")
+        except Exception as e:
+            record("POST /groups/join (C)", False, str(e))
+
+    try:
+        r = requests.post(f"{API}/groups/join", json={"invite_code": "INVALID9"},
+                          headers=auth_headers(d["token"]), timeout=10)
+        assert r.status_code == 404, f"expected 404 got {r.status_code}: {r.text[:200]}"
+        record("POST /groups/join INVALID9", True, "404")
+    except Exception as e:
+        record("POST /groups/join INVALID9", False, str(e))
+
+    if group_id:
+        for label, u in (("A", a), ("B", b), ("C", c)):
+            try:
+                r = requests.get(f"{API}/groups/mine", headers=auth_headers(u["token"]), timeout=10)
+                assert r.status_code == 200, f"status={r.status_code}"
+                body = r.json()
+                ids = [g["id"] for g in body["groups"]]
+                assert group_id in ids, f"group {group_id} not in {label}'s list: {ids}"
+                record(f"GET /groups/mine ({label})", True, "sees group")
+            except Exception as e:
+                record(f"GET /groups/mine ({label})", False, str(e))
+
+    if group_id:
+        try:
+            r = requests.get(f"{API}/groups/{group_id}", headers=auth_headers(d["token"]), timeout=10)
+            assert r.status_code == 403, f"expected 403 got {r.status_code}: {r.text[:200]}"
+            body = r.json()
+            assert body.get("detail") == "Você não faz parte deste grupo", f"bad detail: {body}"
+            record("GET /groups/{id} non-member D", True, "403")
+        except Exception as e:
+            record("GET /groups/{id} non-member D", False, str(e))
+
+    if group_id:
+        try:
+            r = requests.post(f"{API}/water/log", json={"amount_ml": 1500},
+                              headers=auth_headers(a["token"]), timeout=15)
+            assert r.status_code == 200, f"status={r.status_code} body={r.text[:200]}"
+            record("POST /water/log A 1500ml", True, "200")
+        except Exception as e:
+            record("POST /water/log A 1500ml", False, str(e))
+
+        try:
+            r = requests.get(f"{API}/groups/{group_id}", headers=auth_headers(a["token"]), timeout=10)
+            assert r.status_code == 200, f"status={r.status_code}"
+            body = r.json()
+            assert body["current_total_ml"] >= 1500, f"current_total_ml={body['current_total_ml']} < 1500"
+            mine = next((m for m in body["members"] if m["user_id"] == a["user"]["id"]), None)
+            assert mine and mine["total_ml_contributed"] >= 1500, f"A contribution wrong: {mine}"
+            record("GET /groups/{id} after log A", True,
+                   f"total={body['current_total_ml']} A_contrib={mine['total_ml_contributed']}")
+        except Exception as e:
+            record("GET /groups/{id} after log A", False, str(e))
+
+        try:
+            r = requests.get(f"{API}/groups/{group_id}/feed", headers=auth_headers(a["token"]), timeout=10)
+            assert r.status_code == 200, f"status={r.status_code}"
+            body = r.json()
+            events = body.get("events") or []
+            assert len(events) >= 1, f"feed empty: {events}"
+            record("GET /groups/{id}/feed", True, f"{len(events)} events")
+        except Exception as e:
+            record("GET /groups/{id}/feed", False, str(e))
+
+        try:
+            r = requests.delete(f"{API}/groups/{group_id}/leave",
+                                headers=auth_headers(c["token"]), timeout=10)
+            assert r.status_code == 200, f"status={r.status_code} body={r.text[:200]}"
+            body = r.json()
+            assert body.get("ok") is True and body.get("left") is True, f"bad body: {body}"
+            record("DELETE /groups/{id}/leave (C)", True, "left=True")
+        except Exception as e:
+            record("DELETE /groups/{id}/leave (C)", False, str(e))
+
+        try:
+            r = requests.get(f"{API}/groups/{group_id}", headers=auth_headers(c["token"]), timeout=10)
+            assert r.status_code == 403, f"expected 403 got {r.status_code}"
+            record("GET /groups/{id} after C left -> 403", True)
+        except Exception as e:
+            record("GET /groups/{id} after C left -> 403", False, str(e))
+
+        try:
+            r = requests.delete(f"{API}/groups/{group_id}/leave",
+                                headers=auth_headers(a["token"]), timeout=10)
+            assert r.status_code == 200, f"status={r.status_code}"
+            body = r.json()
+            assert body.get("ok") is True and body.get("cancelled") is True, f"bad body: {body}"
+            record("DELETE /groups/{id}/leave (A creator)", True, "cancelled=True")
+        except Exception as e:
+            record("DELETE /groups/{id}/leave (A creator)", False, str(e))
+
+        try:
+            r = requests.get(f"{API}/groups/{group_id}", headers=auth_headers(b["token"]), timeout=10)
+            assert r.status_code == 200, f"expected 200 got {r.status_code}: {r.text[:200]}"
+            body = r.json()
+            assert body.get("status") == "cancelled", \
+                f"expected status=cancelled got {body.get('status')}"
+            record("GET /groups/{id} (B) after cancel", True, "status=cancelled")
+        except Exception as e:
+            record("GET /groups/{id} (B) after cancel", False, str(e))
+
+    # ---------- 6. Regression smoke ----------
+    try:
+        r = requests.post(f"{API}/water/log", json={"amount_ml": 250},
+                          headers=auth_headers(b["token"]), timeout=15)
+        assert r.status_code == 200, f"status={r.status_code} body={r.text[:200]}"
+        record("POST /water/log B 250ml (smoke)", True)
+    except Exception as e:
+        record("POST /water/log B 250ml (smoke)", False, str(e))
+
+    try:
+        r = requests.get(f"{API}/water/today", headers=auth_headers(b["token"]), timeout=10)
+        assert r.status_code == 200
+        body = r.json()
+        assert body["total_ml"] >= 250, f"B's total_ml={body['total_ml']} < 250"
+        record("GET /water/today reflects new B total", True, f"total_ml={body['total_ml']}")
+    except Exception as e:
+        record("GET /water/today reflects new B total", False, str(e))
+
+    print(f"\n=== SUMMARY: {sum(1 for r in results if r['passed'])}/{len(results)} passed ===")
+    if failures:
+        print("\nFailures:")
+        for f in failures:
+            print(f"  {f}")
+        return 1
+    return 0
 
 
-# ==============================================================
-# Setup
-# ==============================================================
-print(f"\n{B}=== Phase 4 E2E Setup ==={N}")
-email, pw, token, user = register_fresh_user()
-print(f"  Registered: {email}  uid={user['id']}")
-r = onboard(token, tz=-180)
-log(r.status_code == 200, "Onboarding (tz=-180)", f"status={r.status_code}")
-
-# Seed logs
-log_ids = seed_logs(token, (250, 300, 400))
-log(len(log_ids) == 3, "Seed water logs", f"got {len(log_ids)} ids")
-
-# Other user, used for ownership checks
-email2, pw2, token2, user2 = register_fresh_user(prefix="qb")
-onboard(token2, tz=-180)
-other_log_ids = seed_logs(token2, (200,))
-print(f"  Other user: {email2}  uid={user2['id']}")
-
-
-# ==============================================================
-# 1. Water log mutations
-# ==============================================================
-print(f"\n{B}=== 1. Water log mutations ==={N}")
-
-# PUT edit
-r = request("PUT", f"/water/log/{log_ids[0]}", token=token, json={"amount_ml": 500})
-log(r.status_code == 200 and r.json().get("ok") is True,
-    "PUT /water/log/{id} edit own", f"status={r.status_code} body={r.text[:120]}")
-
-# verify total reflects the edit (500 + 300 + 400 = 1200)
-r = request("GET", "/water/today", token=token)
-total_today = r.json().get("total_ml") if r.status_code == 200 else None
-log(r.status_code == 200 and total_today == 1200,
-    "GET /water/today reflects edit (1200ml)", f"got total={total_today}")
-
-# DELETE own
-r = request("DELETE", f"/water/log/{log_ids[1]}", token=token)
-log(r.status_code == 200 and r.json().get("ok") is True,
-    "DELETE /water/log/{id} own", f"status={r.status_code}")
-
-# DELETE same id again -> 404
-r = request("DELETE", f"/water/log/{log_ids[1]}", token=token)
-log(r.status_code == 404 and r.json().get("detail") == "Registro não encontrado",
-    "DELETE same id again returns 404", f"status={r.status_code} body={r.text[:120]}")
-
-# Edit other user's log -> 404
-r = request("PUT", f"/water/log/{other_log_ids[0]}", token=token, json={"amount_ml": 999})
-log(r.status_code == 404, "PUT other user's log returns 404", f"status={r.status_code} body={r.text[:120]}")
-
-# Delete other user's log -> 404
-r = request("DELETE", f"/water/log/{other_log_ids[0]}", token=token)
-log(r.status_code == 404, "DELETE other user's log returns 404", f"status={r.status_code} body={r.text[:120]}")
-
-
-# ==============================================================
-# 2. History endpoints
-# ==============================================================
-print(f"\n{B}=== 2. History endpoints ==={N}")
-
-# Week current
-r = request("GET", "/history/week?week_offset=0", token=token)
-ok = r.status_code == 200
-body = r.json() if ok else {}
-required = ["week_start", "days", "total_ml", "average_ml", "goal_hits", "best_day", "pct_change_vs_prev"]
-missing = [k for k in required if k not in body]
-days_ok = isinstance(body.get("days"), list) and len(body.get("days", [])) == 7
-day_keys_ok = all(set(d.keys()) >= {"date", "total_ml", "goal_ml", "percent"} for d in body.get("days", []))
-log(ok and not missing and days_ok and day_keys_ok,
-    "GET /history/week?week_offset=0",
-    f"status={r.status_code} missing={missing} days_len={len(body.get('days',[]))}")
-
-# Week previous - totals 0
-r = request("GET", "/history/week?week_offset=1", token=token)
-ok = r.status_code == 200 and r.json().get("total_ml") == 0
-log(ok, "GET /history/week?week_offset=1 totals=0", f"status={r.status_code} total={r.json().get('total_ml') if r.status_code==200 else 'n/a'}")
-
-# Month
-r = request("GET", "/history/month?year=2026&month=5", token=token)
-ok = r.status_code == 200
-body = r.json() if ok else {}
-days_ok = isinstance(body.get("days"), list) and len(body.get("days", [])) == 31  # May = 31
-status_ok = all(d.get("status") in {"none", "low", "partial", "full"} for d in body.get("days", []))
-keys_ok = all(set(d.keys()) >= {"date", "total_ml", "status"} for d in body.get("days", []))
-top_keys_ok = all(k in body for k in ("goal_hits", "total_ml", "goal_ml"))
-log(ok and days_ok and status_ok and keys_ok and top_keys_ok,
-    "GET /history/month 2026-5 (31 days)",
-    f"status={r.status_code} days_len={len(body.get('days',[]))} top_keys_ok={top_keys_ok}")
-
-# Month invalid
-r = request("GET", "/history/month?year=2026&month=13", token=token)
-log(r.status_code == 400, "GET /history/month month=13 -> 400", f"status={r.status_code}")
-
-# Year
-r = request("GET", "/history/year?year=2026", token=token)
-ok = r.status_code == 200
-body = r.json() if ok else {}
-cells_ok = isinstance(body.get("cells"), list) and len(body.get("cells", [])) in (365, 366)
-intensity_ok = all(c.get("intensity") in (0, 1, 2, 3, 4) for c in body.get("cells", []))
-top_keys_ok = all(k in body for k in ("total_ml", "goal_hits", "best_month", "best_month_ml"))
-best_month_format_ok = isinstance(body.get("best_month"), str)  # may be empty string when no data
-log(ok and cells_ok and intensity_ok and top_keys_ok,
-    "GET /history/year 2026 (cells len 365/366, intensity 0..4)",
-    f"status={r.status_code} cells_len={len(body.get('cells',[]))} top={top_keys_ok}")
-
-# Day today
-today_iso = datetime.now(timezone.utc).date().isoformat()
-r = request("GET", f"/history/day?date={today_iso}", token=token)
-ok = r.status_code == 200
-body = r.json() if ok else {}
-keys_ok = set(body.keys()) >= {"date", "total_ml", "goal_ml", "logs"}
-logs_count_ok = isinstance(body.get("logs"), list) and len(body.get("logs", [])) == 2  # we deleted 1 of 3
-log(ok and keys_ok and logs_count_ok,
-    "GET /history/day?date=today",
-    f"status={r.status_code} logs={len(body.get('logs',[]))}")
-
-# Day invalid
-r = request("GET", "/history/day?date=banana", token=token)
-log(r.status_code == 400, "GET /history/day?date=banana -> 400", f"status={r.status_code}")
-
-
-# ==============================================================
-# 3. Wrapped weekly
-# ==============================================================
-print(f"\n{B}=== 3. Wrapped weekly ==={N}")
-r = request("GET", "/wrapped/weekly", token=token)
-ok = r.status_code == 200
-body = r.json() if ok else {}
-required = ["week_start", "total_ml", "pct_change_vs_prev", "top3_days",
-            "missions_completed", "achievements_unlocked", "league_position",
-            "current_streak", "level", "level_info", "name"]
-missing = [k for k in required if k not in body]
-log(ok and not missing,
-    "GET /wrapped/weekly returns all keys",
-    f"status={r.status_code} missing={missing}")
-
-
-# ==============================================================
-# 4. User export (CSV) and delete account
-# ==============================================================
-print(f"\n{B}=== 4. Users me export & delete ==={N}")
-r = request("GET", "/users/me/export", token=token)
-ct = r.headers.get("content-type", "")
-header_ok = r.text.startswith("id,amount_ml,logged_at")
-# remaining seeded logs after delete: log_ids[0] (edited) + log_ids[2]
-contains_remaining = (log_ids[0] in r.text) and (log_ids[2] in r.text)
-contains_deleted = log_ids[1] in r.text
-log(r.status_code == 200 and "text/csv" in ct and header_ok and contains_remaining and not contains_deleted,
-    "GET /users/me/export CSV",
-    f"status={r.status_code} ct={ct} header_ok={header_ok} contains_remaining={contains_remaining} contains_deleted={contains_deleted}")
-
-# Notif & avatar tests must run BEFORE delete, do them on user2 ... but spec says verify with /auth/me
-# We'll do notif/avatar on user2 to keep things separate.
-
-# DELETE account
-r = request("DELETE", "/users/me", token=token)
-log(r.status_code == 200 and r.json().get("ok") is True,
-    "DELETE /users/me", f"status={r.status_code}")
-
-# After delete, /auth/me should fail
-r = request("GET", "/auth/me", token=token)
-log(r.status_code in (401, 404),
-    "GET /auth/me after delete returns 401/404", f"status={r.status_code} body={r.text[:120]}")
-
-# Re-register with same email
-r = request("POST", "/auth/register", json={"email": email, "password": pw, "name": "Maria QA"})
-log(r.status_code == 200, "Re-register with same email after delete", f"status={r.status_code} body={r.text[:120]}")
-
-
-# ==============================================================
-# 5. Notification settings (use user2)
-# ==============================================================
-print(f"\n{B}=== 5. Notification settings ==={N}")
-r = request("PUT", "/users/me/notif", token=token2, json={
-    "notif_water": True,
-    "notif_frequency_min": 90,
-    "notif_tone": "funny",
-    "quiet_start": "22:00",
-    "quiet_end": "07:00",
-    "notif_social": True,
-    "notif_gamification": True,
-})
-log(r.status_code == 200 and r.json().get("ok") is True,
-    "PUT /users/me/notif valid", f"status={r.status_code} body={r.text[:120]}")
-
-# /auth/me should not error
-r = request("GET", "/auth/me", token=token2)
-log(r.status_code == 200, "GET /auth/me after notif update", f"status={r.status_code}")
-
-# Re-run with different valid values
-r = request("PUT", "/users/me/notif", token=token2, json={
-    "notif_water": False, "notif_frequency_min": 240, "notif_tone": "motivational"
-})
-log(r.status_code == 200, "PUT /users/me/notif different values", f"status={r.status_code}")
-
-# Invalid tone
-r = request("PUT", "/users/me/notif", token=token2, json={"notif_tone": "banana"})
-log(r.status_code == 422, "PUT /users/me/notif invalid tone -> 422", f"status={r.status_code}")
-
-# Invalid frequencies
-r = request("PUT", "/users/me/notif", token=token2, json={"notif_frequency_min": 10})
-log(r.status_code == 422, "PUT /users/me/notif freq=10 -> 422", f"status={r.status_code}")
-
-r = request("PUT", "/users/me/notif", token=token2, json={"notif_frequency_min": 999})
-log(r.status_code == 422, "PUT /users/me/notif freq=999 -> 422", f"status={r.status_code}")
-
-
-# ==============================================================
-# 6. Avatar update
-# ==============================================================
-print(f"\n{B}=== 6. Avatar update ==={N}")
-r = request("PUT", "/users/me/avatar", token=token2, json={"avatar_id": "wave"})
-log(r.status_code == 200 and r.json().get("ok") is True,
-    "PUT /users/me/avatar avatar_id=wave", f"status={r.status_code}")
-
-# Verify via /auth/me
-r = request("GET", "/auth/me", token=token2)
-ok = r.status_code == 200 and r.json().get("avatar_id") == "wave"
-log(ok, "/auth/me returns avatar_id=wave", f"status={r.status_code} avatar={r.json().get('avatar_id') if r.status_code==200 else 'n/a'}")
-
-# Avatar b64
-r = request("PUT", "/users/me/avatar", token=token2, json={"avatar_b64": "data:image/png;base64,iVBORw0KGgo="})
-log(r.status_code == 200 and r.json().get("ok") is True,
-    "PUT /users/me/avatar avatar_b64", f"status={r.status_code}")
-
-
-# ==============================================================
-# 7. Onboarding tz_offset_minutes persistence
-# ==============================================================
-print(f"\n{B}=== 7. Onboarding tz_offset_minutes ==={N}")
-r = onboard(token2, tz=-300)
-log(r.status_code == 200, "POST /users/onboarding tz=-300", f"status={r.status_code} body={r.text[:200]}")
-
-
-# ==============================================================
-# Summary
-# ==============================================================
-print(f"\n{B}=== SUMMARY ==={N}")
-passed = sum(1 for ok, *_ in results if ok)
-failed = sum(1 for ok, *_ in results if not ok)
-print(f"  {G}PASSED:{N} {passed}")
-print(f"  {R}FAILED:{N} {failed}")
-if failed:
-    print(f"\n{R}Failures:{N}")
-    for ok, name, detail in results:
-        if not ok:
-            print(f"  - {name}  ::  {detail}")
-sys.exit(0 if failed == 0 else 1)
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Exception:
+        traceback.print_exc()
+        sys.exit(2)

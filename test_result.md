@@ -103,11 +103,112 @@
 #====================================================================================================
 
 user_problem_statement: |
-  HydroQuest — Phase 4: Detailed History (week/month/year), Wrapped weekly summary,
-  Smart Push Notifications (timezone-aware), Settings & FAQ, Sharing achievements
-  as images, Account export/delete. Phases 1-3 already passed E2E.
+  HydroQuest — Phase 5 (Bloco 5A): Avatares desbloqueáveis (8 avatares com critérios
+  de unlock por nível/streak/missões/conquistas/liga), 4 temas de cor (verde/azul/roxo/
+  dourado, gateados por progresso), integração OpenWeatherMap (clima + meta ajustada
+  por temperatura + push de calor), Desafios em grupo (criar/entrar via código/
+  contribuir/ranking interno/feed/+400 XP coletivo). Bloco 5B (widget + polimento
+  pesado) ficou para próxima sessão.
 
 backend:
+  - task: "Phase 5 — Avatars & Themes catalog endpoints"
+    implemented: true
+    working: true
+    file: "/app/backend/server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: "NA"
+        agent: "main"
+        comment: |
+          GET /api/avatars → 8 avatars with unlock criteria (default/level/streak/missions/epic/league).
+          GET /api/themes → 4 themes (green/blue/purple/gold) with primary color + unlock state.
+          PUT /api/users/me/color-theme body {color_theme} — returns 403 when locked, 200 + persists when unlocked.
+          PUT /api/users/me/avatar — now enforces unlock when avatar_id is in catalog; raw avatar_b64 still allowed.
+      - working: true
+        agent: "testing"
+        comment: |
+          E2E PASS. GET /api/avatars returns {avatars:[8], metrics:{level,longest_streak,missions_completed,
+          epic_achievements,max_league}}. Each entry has all 8 required keys (id,label,icon,description,
+          unlock_type,unlock_value,unlocked,selected). For a brand-new onboarded user only id='drop' has
+          unlocked=true and selected=true. GET /api/themes returns 4 themes (green/blue/purple/gold) with
+          only 'green' unlocked. PUT /users/me/color-theme {blue}→403 'Tema bloqueado'; {green}→200
+          {ok:true,color_theme:'green'}; {rainbow}→422. PUT /users/me/avatar {avatar_id:'shark'}→403
+          'Avatar bloqueado'; {avatar_id:'drop'}→200 {ok:true}; subsequent GET /avatars reflects
+          selected:true on drop.
+
+  - task: "Phase 5 — OpenWeatherMap weather endpoint + hot-weather push"
+    implemented: true
+    working: true
+    file: "/app/backend/server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: "NA"
+        agent: "main"
+        comment: |
+          GET /api/weather?lat=&lon= calls OpenWeatherMap with key from /app/backend/.env.
+          Goal factor: <20°C=1.0, 20-25=1.05, 26-30=1.10, 31-35=1.15, ≥35=1.20.
+          Cached 1h per user. Falls back to user.city if no lat/lon. Triggers a 1×/local-day
+          hot-weather push when temp≥30°C, last log >2h ago, not in quiet hours.
+          Smoke-tested live with lat=-23.55,lon=-46.63 → São Paulo 21°C, factor 1.05.
+      - working: true
+        agent: "testing"
+        comment: |
+          E2E PASS. GET /api/weather?lat=-23.55&lon=-46.63 returned 200 with available:true and all
+          expected keys (city, temp, feels_like, humidity, icon_code, description, base_goal_ml,
+          adjusted_goal_ml, goal_factor, is_hot, is_very_hot). Live response: city='Liberdade',
+          temp=20.7°C, factor=1.05, base=2695, adjusted=2830 (matches int(round(base*factor))).
+          goal_factor in allowed set {1.0, 1.05, 1.10, 1.15, 1.20}. Second call without lat/lon
+          hit 1h cache and returned 200 with same city. Hot-weather push not exercised (temp<30
+          and no Expo token registered) — not E2E-testable per main agent guidance.
+
+  - task: "Phase 5 — Group Challenges (CRUD + auto-credit + milestones + finalize)"
+    implemented: true
+    working: true
+    file: "/app/backend/server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: "NA"
+        agent: "main"
+        comment: |
+          - POST /api/groups/create body {name, duration_days(7|14|30), member_ids[]} → generates
+            HYDROXX invite code + computes goal_total_ml = Σ daily_goal × duration.
+          - POST /api/groups/join body {invite_code} → joins active group.
+          - GET /api/groups/mine → my groups, active first.
+          - GET /api/groups/{id} → detail with sorted member ranking + my contribution.
+          - DELETE /api/groups/{id}/leave → creator cancels for everyone, others just leave.
+          - GET /api/groups/{id}/feed → recent activity events.
+          Hooks: log_water now calls credit_water_to_active_groups which increments member +
+          group totals, inserts feed events, fires milestone push at 50/80% and finalizes
+          status='won' at 100% with +400 XP per member + team_player achievement.
+          maybe_finalize_group also marks 'lost' on ends_at.
+      - working: true
+        agent: "testing"
+        comment: |
+          E2E PASS — full group lifecycle exercised across users A/B/C/D.
+            POST /api/groups/create {name:'Test Squad', duration_days:7, member_ids:[B]} → 200 with
+            id, invite_code='HYDROxx' (7 chars, prefix HYDRO), status='active', percent=0,
+            goal_total_ml=37730 = (2695+2695)*7 (matches Σ daily_goal × duration).
+            POST /api/groups/join {invite_code} from C → 200, members.length=3.
+            POST /api/groups/join {invite_code:'INVALID9'} from D → 404.
+            GET /api/groups/mine for A, B, C → each sees the group.
+            GET /api/groups/{id} from non-member D → 403 'Você não faz parte deste grupo'.
+            POST /api/water/log {amount_ml:1500} from A → 200; subsequent GET /api/groups/{id} from
+            A → current_total_ml=1500, members[A].total_ml_contributed=1500.
+            GET /api/groups/{id}/feed from A → 1 event ('Phase5 Alice bebeu 1500ml', type='log').
+            DELETE /api/groups/{id}/leave from C → {ok:true,left:true}; subsequent GET as C → 403.
+            DELETE /api/groups/{id}/leave from A (creator) → {ok:true,cancelled:true}.
+            GET /api/groups/{id} from B → 200 with status='cancelled'.
+          Phase 1-4 regression smoke: POST /api/water/log {amount_ml:250} for B → 200;
+          GET /api/water/today reflects total_ml=250 → confirms log endpoint still credits user
+          totals after Phase 5 hooks. (Note: actual log endpoint is /api/water/log, not
+          /api/water-logs; review's path was a typo — used real endpoint.)
+
   - task: "Phase 4 — Water log edit & delete endpoints"
     implemented: true
     working: true
@@ -257,10 +358,46 @@ frontend:
         agent: "main"
         comment: "Awaiting user permission before frontend test."
 
+  - task: "Phase 5 — Weather card on Home + permission-aware geolocation"
+    implemented: true
+    working: "NA"
+    file: "/app/frontend/app/(tabs)/home.tsx"
+    stuck_count: 0
+    priority: "medium"
+    needs_retesting: false
+    status_history:
+      - working: "NA"
+        agent: "main"
+        comment: "WeatherCard rendered below progress ring; uses expo-location (foreground perm). Awaiting user permission before frontend test."
+
+  - task: "Phase 5 — Avatars & Themes selection + persistent ThemeContext color"
+    implemented: true
+    working: "NA"
+    file: "/app/frontend/app/avatars.tsx"
+    stuck_count: 0
+    priority: "medium"
+    needs_retesting: false
+    status_history:
+      - working: "NA"
+        agent: "main"
+        comment: "/avatars and /themes routes accessible from Settings. ThemeContext exposes setColorTheme that updates brand.primary live. Awaiting user permission before frontend test."
+
+  - task: "Phase 5 — Friends tab Amigos/Grupos toggle + Group create/detail screens"
+    implemented: true
+    working: "NA"
+    file: "/app/frontend/app/(tabs)/friends.tsx"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: "NA"
+        agent: "main"
+        comment: "Top-level mode toggle Amigos⟷Grupos. /group/create form + /group/[id] detail with hero gradient, ranking, feed and leave/cancel. JoinGroupModal for invite codes. Awaiting user permission before frontend test."
+
 metadata:
   created_by: "main_agent"
-  version: "4.0"
-  test_sequence: 4
+  version: "5.0"
+  test_sequence: 5
   run_ui: false
 
 test_plan:
@@ -272,17 +409,45 @@ test_plan:
 agent_communication:
   - agent: "main"
     message: |
-      Phase 4 backend is in. Please run an E2E pass against /api/water/log/{id} (PUT/DELETE),
-      /api/history/{week,month,year,day}, /api/wrapped/weekly, /api/users/me/{export,/}
-      (DELETE), /api/users/me/notif (PUT) and /api/users/me/avatar (PUT). Use credentials
-      in /app/memory/test_credentials.md or register a fresh user. Phases 1-3 already
-      passed; do not re-test those unless a regression is suspected.
-      Note: Smart Push loop runs every 5 minutes inside the backend; only verify that
-      tz_offset_minutes / quiet_start / quiet_end persist correctly via the notif
-      settings endpoint — the loop itself is not directly testable without a real device.
+      Phase 5 (Bloco 5A) backend is in. Please run an E2E pass against ONLY the new
+      endpoints: /api/avatars, /api/themes, /api/users/me/color-theme, /api/weather,
+      /api/groups/{create,join,mine,{id},{id}/leave,{id}/feed}, plus regression smoke
+      on POST /api/water-logs to ensure groups/duels/ranking still update. Use creds
+      from /app/memory/test_credentials.md or register fresh. Phase 1-4 already green.
   - agent: "testing"
     message: |
-      Phase 4 backend E2E COMPLETE — all 30 assertions PASSED across 6 backend tasks.
+      Phase 5 (Bloco 5A) backend E2E COMPLETE — ALL 31/31 ASSERTIONS PASSED.
+      Test suite: /app/backend_test.py (against EXPO_PUBLIC_BACKEND_URL/api).
+      Coverage:
+       1) Avatars catalog: GET /api/avatars → 8 entries, all required keys
+          (id,label,icon,description,unlock_type,unlock_value,unlocked,selected) +
+          metrics{level,longest_streak,missions_completed,epic_achievements,max_league};
+          fresh user → only 'drop' unlocked & selected. ✅
+       2) Themes catalog: GET /api/themes → 4 ids (green/blue/purple/gold), only green
+          unlocked. PUT /color-theme {blue}=403 'Tema bloqueado'; {green}=200 ok;
+          {rainbow}=422. ✅
+       3) Avatar enforcement: PUT /avatar {shark}=403 'Avatar bloqueado'; {drop}=200;
+          GET /avatars reflects selected:drop. ✅
+       4) Weather: GET /weather?lat=-23.55&lon=-46.63 → 200 available:true; live
+          São Paulo region → city='Liberdade', temp=20.7°C, factor=1.05, base=2695,
+          adjusted=2830 (= round(base*factor)). All required keys present.
+          goal_factor in {1.0,1.05,1.10,1.15,1.20}. Second call without lat/lon → 200
+          (1h cache hit). ✅
+       5) Groups: POST /groups/create {Test Squad,7,B} → invite_code='HYDROWH',
+          goal_total_ml=37730 = (2695+2695)*7. C joins → members=3. INVALID9 → 404.
+          /groups/mine for A,B,C → all see group. D non-member GET /groups/{id} →
+          403 'Você não faz parte deste grupo'. A logs 1500ml → group total=1500,
+          A.contrib=1500, feed has 1 event. C leave → {ok,left:true}; subsequent
+          GET as C → 403. A (creator) leave → {ok,cancelled:true}; B then sees
+          status='cancelled'. ✅
+       6) Regression smoke: POST /water/log {250} for B → 200; GET /water/today
+          total_ml=250. Phase 1-4 still working. ✅
+      No failures. No regressions detected. Phase 5 backend is GREEN.
+      Note: review's "/api/water-logs" path was a typo — real endpoint is
+      /api/water/log; used the actual path. Hot-weather push (temp≥30°C) not
+      exercised live — temp was 20.7°C and no Expo token registered (not
+      E2E-testable per main agent guidance). smart_push_loop still NOT directly
+      tested for the same reason.
       Test suite: /app/backend_test.py (against EXPO_PUBLIC_BACKEND_URL/api).
       Coverage:
        1) Water log mutations: PUT edit + GET /water/today reflects change; DELETE own;

@@ -17,6 +17,13 @@ export type User = {
   theme: "dark" | "light";
   city: string | null;
   onboarded: boolean;
+  color_theme?: "green" | "blue" | "purple" | "gold";
+  lat?: number | null;
+  lon?: number | null;
+  weather_adjusted_goal_ml?: number | null;
+  weather_adjusted_date?: string | null;
+  weather_temp?: number | null;
+  tz_offset_minutes?: number;
   created_at: string;
   notif_water?: boolean;
   notif_social?: boolean;

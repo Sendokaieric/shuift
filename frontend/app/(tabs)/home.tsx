@@ -28,6 +28,8 @@ import ProgressRing from "../../src/components/ProgressRing";
 import WaterDropAvatar from "../../src/components/WaterDropAvatar";
 import GradientButton from "../../src/components/GradientButton";
 import FloatingXP from "../../src/components/FloatingXP";
+import WeatherCard, { type WeatherData } from "../../src/components/WeatherCard";
+import { loadWeather } from "../../src/weather";
 
 const QUICK_AMOUNTS = [
   { ml: 250, label: "Copo", emoji: "🥛" },
@@ -52,6 +54,7 @@ export default function Home() {
   const [unreadCount, setUnreadCount] = useState(0);
   const [topRanking, setTopRanking] = useState<any[]>([]);
   const [activeDuel, setActiveDuel] = useState<any | null>(null);
+  const [weather, setWeather] = useState<WeatherData | null>(null);
   const [sheetOpen, setSheetOpen] = useState(false);
   const [customAmount, setCustomAmount] = useState("");
   const [floatingXP, setFloatingXP] = useState<string | null>(null);
@@ -91,6 +94,13 @@ export default function Home() {
   useEffect(() => {
     load();
   }, [load]);
+
+  // Load weather once on first mount
+  useEffect(() => {
+    loadWeather().then((w) => {
+      if (w) setWeather(w);
+    });
+  }, []);
 
   // WS live updates from friends
   useWS((event) => {
@@ -215,6 +225,9 @@ export default function Home() {
             <Text style={styles.metBadgeText}>META BATIDA! 🎉</Text>
           </View>
         ) : null}
+
+        {/* Phase 5: Weather card */}
+        <WeatherCard data={weather} />
 
         {/* Streak at risk banner */}
         {streakRisk?.at_risk ? (

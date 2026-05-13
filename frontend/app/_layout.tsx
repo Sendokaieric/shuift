@@ -19,14 +19,19 @@ import { registerForPushNotifications } from "../src/push";
 
 function WSAndPushBoot() {
   const { user } = useAuth();
+  const { setColorTheme } = useTheme();
   useEffect(() => {
     if (user) {
       wsClient.connect();
       registerForPushNotifications().catch(() => {});
+      // Apply persisted color theme from server
+      if (user.color_theme && (user.color_theme === "green" || user.color_theme === "blue" || user.color_theme === "purple" || user.color_theme === "gold")) {
+        setColorTheme(user.color_theme);
+      }
     } else {
       wsClient.disconnect();
     }
-  }, [user]);
+  }, [user, setColorTheme]);
   return null;
 }
 

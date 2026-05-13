@@ -184,6 +184,13 @@ class UserOut(BaseModel):
     theme: str = "dark"
     city: Optional[str] = None
     onboarded: bool = False
+    color_theme: str = "green"
+    lat: Optional[float] = None
+    lon: Optional[float] = None
+    weather_adjusted_goal_ml: Optional[int] = None
+    weather_adjusted_date: Optional[str] = None
+    weather_temp: Optional[float] = None
+    tz_offset_minutes: int = -180
     created_at: datetime
 
 
@@ -238,6 +245,13 @@ def serialize_user(doc: dict) -> dict:
         "theme": doc.get("theme", "dark"),
         "city": doc.get("city"),
         "onboarded": doc.get("onboarded", False),
+        "color_theme": doc.get("color_theme", "green"),
+        "lat": doc.get("lat"),
+        "lon": doc.get("lon"),
+        "weather_adjusted_goal_ml": doc.get("weather_adjusted_goal_ml"),
+        "weather_adjusted_date": doc.get("weather_adjusted_date"),
+        "weather_temp": doc.get("weather_temp"),
+        "tz_offset_minutes": doc.get("tz_offset_minutes", -180),
         "created_at": doc.get("created_at", datetime.now(timezone.utc)),
     }
 
@@ -817,6 +831,8 @@ async def log_water(payload: WaterLogIn, user: dict = Depends(get_current_user))
     # Phase 3: update active duels and broadcast ranking changes
     await add_ml_to_duels(user["id"], payload.amount_ml)
     await broadcast_ranking_update(user["id"])
+    # Phase 5: credit active group challenges
+    await credit_water_to_active_groups(user, payload.amount_ml, now)
     # Notify level up to friends if leveled up
     if leveled_up:
         friend_ids = await get_accepted_friend_ids(user["id"])
@@ -2098,6 +2114,7 @@ async def update_notif_settings(payload: NotifSettingsIn, user: dict = Depends(g
 async def update_avatar(payload: AvatarIn, user: dict = Depends(get_current_user)):
     update = {}
     if payload.avatar_id:
+        await _avatar_check_unlock(payload.avatar_id, user)
         update["avatar_id"] = payload.avatar_id
     if payload.avatar_b64:
         update["avatar_b64"] = payload.avatar_b64[:300000]  # cap ~300kb
@@ -2106,7 +2123,562 @@ async def update_avatar(payload: AvatarIn, user: dict = Depends(get_current_user
     return {"ok": True}
 
 
-# ----- WebSocket -----
+# ===== Phase 5: Avatars, Themes, Weather, Group Challenges =====
+AVATARS = [
+    {"id": "drop", "label": "Gota", "icon": "💧", "unlock_type": "default", "unlock_value": None, "description": "Padrão"},
+    {"id": "fish", "label": "Peixinho", "icon": "🐟", "unlock_type": "level", "unlock_value": 5, "description": "Chegue ao nível 5"},
+    {"id": "shark", "label": "Tubarão", "icon": "🦈", "unlock_type": "level", "unlock_value": 10, "description": "Chegue ao nível 10"},
+    {"id": "wave", "label": "Onda", "icon": "🌊", "unlock_type": "level", "unlock_value": 15, "description": "Chegue ao nível 15"},
+    {"id": "whale", "label": "Baleia", "icon": "🐋", "unlock_type": "streak", "unlock_value": 30, "description": "Streak de 30 dias"},
+    {"id": "starfish", "label": "Estrela-do-mar", "icon": "⭐", "unlock_type": "missions", "unlock_value": 100, "description": "Complete 100 missões"},
+    {"id": "octopus", "label": "Polvo", "icon": "🐙", "unlock_type": "epic", "unlock_value": 5, "description": "5 conquistas épicas"},
+    {"id": "king", "label": "Rei do Mar", "icon": "👑", "unlock_type": "league", "unlock_value": "lendaria", "description": "Liga Lendária"},
+]
+AVATAR_BY_ID = {a["id"]: a for a in AVATARS}
+
+THEMES = [
+    {"id": "green", "label": "Verde", "primary": "#22D3A5", "unlock_type": "default", "unlock_value": None, "description": "Padrão"},
+    {"id": "blue", "label": "Azul Oceano", "primary": "#3B82F6", "unlock_type": "level", "unlock_value": 12, "description": "Chegue ao nível 12"},
+    {"id": "purple", "label": "Roxo Galáxia", "primary": "#A855F7", "unlock_type": "level", "unlock_value": 20, "description": "Chegue ao nível 20"},
+    {"id": "gold", "label": "Dourado Lendário", "primary": "#F59E0B", "unlock_type": "league", "unlock_value": "lendaria", "description": "Liga Lendária"},
+]
+THEME_BY_ID = {t["id"]: t for t in THEMES}
+
+
+async def compute_user_unlocks(user: dict) -> dict:
+    """Aggregate metrics used to gate avatar/theme unlocks."""
+    uid = user["id"]
+    missions_completed = await db.user_missions.count_documents({"user_id": uid, "completed": True})
+    user_achs = await db.user_achievements.find({"user_id": uid}, {"_id": 0}).to_list(length=200)
+    epic_count = 0
+    for ua in user_achs:
+        spec = ACH_BY_ID.get(ua.get("achievement_id"))
+        if spec and spec.get("rarity") in ("epic", "legendary"):
+            epic_count += 1
+    # highest league ever entered
+    leagues = await db.league_members.find({"user_id": uid}, {"_id": 0, "league": 1}).to_list(length=500)
+    max_idx = -1
+    max_league = "bronze"
+    for lm in leagues:
+        idx = league_index(lm.get("league", "bronze"))
+        if idx > max_idx:
+            max_idx = idx
+            max_league = lm.get("league", "bronze")
+    return {
+        "level": user.get("level", 1),
+        "longest_streak": user.get("longest_streak", 0),
+        "missions_completed": missions_completed,
+        "epic_achievements": epic_count,
+        "max_league": max_league,
+    }
+
+
+def is_unlocked(item: dict, metrics: dict) -> bool:
+    t = item.get("unlock_type")
+    v = item.get("unlock_value")
+    if t == "default":
+        return True
+    if t == "level":
+        return metrics["level"] >= int(v)
+    if t == "streak":
+        return metrics["longest_streak"] >= int(v)
+    if t == "missions":
+        return metrics["missions_completed"] >= int(v)
+    if t == "epic":
+        return metrics["epic_achievements"] >= int(v)
+    if t == "league":
+        return league_index(metrics["max_league"]) >= league_index(v)
+    return False
+
+
+# ----- Avatars & Themes endpoints -----
+@api.get("/avatars")
+async def list_avatars(user: dict = Depends(get_current_user)):
+    metrics = await compute_user_unlocks(user)
+    out = []
+    selected = user.get("avatar_id", "drop")
+    for a in AVATARS:
+        out.append({**a, "unlocked": is_unlocked(a, metrics), "selected": a["id"] == selected})
+    return {"avatars": out, "metrics": metrics}
+
+
+@api.get("/themes")
+async def list_themes(user: dict = Depends(get_current_user)):
+    metrics = await compute_user_unlocks(user)
+    out = []
+    selected = user.get("color_theme", "green")
+    for t in THEMES:
+        out.append({**t, "unlocked": is_unlocked(t, metrics), "selected": t["id"] == selected})
+    return {"themes": out, "metrics": metrics}
+
+
+class ColorThemeIn(BaseModel):
+    color_theme: str = Field(pattern="^(green|blue|purple|gold)$")
+
+
+@api.put("/users/me/color-theme")
+async def select_color_theme(payload: ColorThemeIn, user: dict = Depends(get_current_user)):
+    theme = THEME_BY_ID.get(payload.color_theme)
+    if not theme:
+        raise HTTPException(status_code=404, detail="Tema não existe")
+    metrics = await compute_user_unlocks(user)
+    if not is_unlocked(theme, metrics):
+        raise HTTPException(status_code=403, detail="Tema bloqueado")
+    await db.users.update_one({"id": user["id"]}, {"$set": {"color_theme": payload.color_theme}})
+    return {"ok": True, "color_theme": payload.color_theme}
+
+
+# Keep avatar update but enforce unlock when avatar_id is in catalog
+async def _avatar_check_unlock(avatar_id: str, user: dict):
+    spec = AVATAR_BY_ID.get(avatar_id)
+    if not spec:
+        return  # custom avatar id (e.g., user-uploaded id) — no gate
+    metrics = await compute_user_unlocks(user)
+    if not is_unlocked(spec, metrics):
+        raise HTTPException(status_code=403, detail="Avatar bloqueado")
+
+
+# ===== Phase 5: OpenWeatherMap integration =====
+OPENWEATHER_API_KEY = os.environ.get("OPENWEATHER_API_KEY", "")
+WEATHER_CACHE: dict = {}  # user_id -> {fetched_at, data}
+
+
+def goal_factor_from_temp(temp: float) -> float:
+    if temp >= 35:
+        return 1.20
+    if temp >= 31:
+        return 1.15
+    if temp >= 26:
+        return 1.10
+    if temp >= 20:
+        return 1.05
+    return 1.0
+
+
+async def fetch_openweather(lat: Optional[float] = None, lon: Optional[float] = None, city: Optional[str] = None):
+    if not OPENWEATHER_API_KEY:
+        return None
+    params = {"appid": OPENWEATHER_API_KEY, "units": "metric", "lang": "pt_br"}
+    if lat is not None and lon is not None:
+        params["lat"] = str(lat)
+        params["lon"] = str(lon)
+    elif city:
+        params["q"] = city
+    else:
+        return None
+    try:
+        async with httpx.AsyncClient(timeout=8.0) as cli:
+            r = await cli.get("https://api.openweathermap.org/data/2.5/weather", params=params)
+            if r.status_code != 200:
+                logger.info(f"openweather non-200 {r.status_code}: {r.text[:120]}")
+                return None
+            return r.json()
+    except Exception as e:
+        logger.warning(f"openweather error: {e}")
+        return None
+
+
+@api.get("/weather")
+async def weather_today(
+    lat: Optional[float] = None,
+    lon: Optional[float] = None,
+    user: dict = Depends(get_current_user),
+):
+    """Weather + temperature-adjusted daily goal. Cached 1h per user."""
+    now = datetime.now(timezone.utc)
+    cached = WEATHER_CACHE.get(user["id"])
+    if cached and (now - cached["fetched_at"]).total_seconds() < 3600 and lat is None:
+        return cached["data"]
+
+    data = None
+    if lat is not None and lon is not None:
+        data = await fetch_openweather(lat=lat, lon=lon)
+        if data and data.get("name"):
+            await db.users.update_one(
+                {"id": user["id"]},
+                {"$set": {"city": data["name"], "lat": lat, "lon": lon}},
+            )
+    if not data and user.get("lat") is not None and user.get("lon") is not None:
+        data = await fetch_openweather(lat=user["lat"], lon=user["lon"])
+    if not data and user.get("city"):
+        data = await fetch_openweather(city=user["city"])
+
+    if not data:
+        return {"available": False}
+
+    main = data.get("main") or {}
+    weather_arr = data.get("weather") or []
+    w0 = weather_arr[0] if weather_arr else {}
+    temp = float(main.get("temp", 20))
+    factor = goal_factor_from_temp(temp)
+    base_goal = user.get("daily_goal_ml", 2000)
+    adjusted = int(round(base_goal * factor))
+    today_iso = now.date().isoformat()
+    await db.users.update_one(
+        {"id": user["id"]},
+        {"$set": {
+            "weather_adjusted_goal_ml": adjusted,
+            "weather_adjusted_date": today_iso,
+            "weather_temp": round(temp, 1),
+            "weather_factor": factor,
+        }},
+    )
+    result = {
+        "available": True,
+        "city": data.get("name") or user.get("city"),
+        "temp": round(temp, 1),
+        "feels_like": round(float(main.get("feels_like", temp)), 1),
+        "humidity": int(main.get("humidity", 0)),
+        "icon_code": w0.get("icon", "01d"),
+        "description": w0.get("description", ""),
+        "main": w0.get("main", "Clear"),
+        "base_goal_ml": base_goal,
+        "adjusted_goal_ml": adjusted,
+        "goal_factor": factor,
+        "is_hot": temp >= 26,
+        "is_very_hot": temp >= 31,
+    }
+    WEATHER_CACHE[user["id"]] = {"fetched_at": now, "data": result}
+
+    # Hot weather push: temp >= 30 & last log > 2h
+    if temp >= 30:
+        last = await db.water_logs.find_one(
+            {"user_id": user["id"]}, {"_id": 0}, sort=[("logged_at", -1)]
+        )
+        last_dt = last.get("logged_at") if last else None
+        if last_dt and last_dt.tzinfo is None:
+            last_dt = last_dt.replace(tzinfo=timezone.utc)
+        more_than_2h = (not last_dt) or (now - last_dt).total_seconds() > 7200
+        last_hot = user.get("last_hot_push_date")
+        if more_than_2h and last_hot != today_iso and not in_quiet_hours(user, now):
+            tok = await db.push_tokens.find_one({"user_id": user["id"]}, {"_id": 0})
+            if tok and tok.get("token"):
+                title = "☀️ Tá quente!"
+                body = f"{round(temp)}°C em {result['city']}! Seu corpo precisa de mais água. Beba agora 🥵"
+                asyncio.create_task(send_expo_push(tok["token"], title, body, {"type": "hot_weather"}))
+                await db.users.update_one(
+                    {"id": user["id"]},
+                    {"$set": {"last_hot_push_date": today_iso, "last_push_at": now}},
+                )
+
+    return result
+
+
+# ===== Phase 5: Group Challenges =====
+class GroupCreateIn(BaseModel):
+    name: str = Field(min_length=2, max_length=40)
+    duration_days: int = Field(ge=7, le=30)
+    member_ids: List[str] = Field(default_factory=list)
+
+
+class GroupJoinIn(BaseModel):
+    invite_code: str = Field(min_length=4, max_length=12)
+
+
+def gen_invite_code() -> str:
+    import string
+    chars = string.ascii_uppercase + string.digits
+    return "HYDRO" + "".join(random.choice(chars) for _ in range(2))
+
+
+async def serialize_group(g: dict, viewer_id: str) -> dict:
+    members = await db.group_challenge_members.find(
+        {"challenge_id": g["id"]}, {"_id": 0}
+    ).to_list(length=200)
+    member_ids = [m["user_id"] for m in members]
+    users = await db.users.find({"id": {"$in": member_ids}}, {"_id": 0}).to_list(length=200)
+    by_id = {u["id"]: u for u in users}
+    members_out = []
+    for m in sorted(members, key=lambda x: -x.get("total_ml_contributed", 0)):
+        u = by_id.get(m["user_id"])
+        if not u:
+            continue
+        members_out.append({
+            "user_id": m["user_id"],
+            "name": u.get("name"),
+            "username": u.get("username"),
+            "avatar_id": u.get("avatar_id", "drop"),
+            "level": u.get("level", 1),
+            "total_ml_contributed": m.get("total_ml_contributed", 0),
+        })
+    total = g.get("current_total_ml", 0)
+    goal = g.get("goal_total_ml", 1)
+    percent = min(100, int((total / goal) * 100)) if goal else 0
+    now = datetime.now(timezone.utc)
+    ends_at = g["ends_at"]
+    if ends_at.tzinfo is None:
+        ends_at = ends_at.replace(tzinfo=timezone.utc)
+    days_left = max(0, int((ends_at - now).total_seconds() // 86400))
+    hours_left = max(0, int((ends_at - now).total_seconds() // 3600))
+    my_member = next((m for m in members_out if m["user_id"] == viewer_id), None)
+    return {
+        "id": g["id"],
+        "name": g["name"],
+        "creator_id": g["creator_id"],
+        "goal_total_ml": goal,
+        "duration_days": g["duration_days"],
+        "started_at": g["started_at"],
+        "ends_at": g["ends_at"],
+        "status": g["status"],
+        "current_total_ml": total,
+        "percent": percent,
+        "invite_code": g["invite_code"],
+        "days_left": days_left,
+        "hours_left": hours_left,
+        "members": members_out,
+        "my_contribution_ml": my_member["total_ml_contributed"] if my_member else 0,
+        "my_contribution_percent": (
+            int((my_member["total_ml_contributed"] / total) * 100)
+            if my_member and total > 0 else 0
+        ),
+    }
+
+
+async def maybe_finalize_group(g: dict):
+    """Mark group won/finished when goal hit or ends_at passed."""
+    if g.get("status") != "active":
+        return g
+    now = datetime.now(timezone.utc)
+    total = g.get("current_total_ml", 0)
+    goal = g.get("goal_total_ml", 1)
+    ends_at = g["ends_at"]
+    if ends_at.tzinfo is None:
+        ends_at = ends_at.replace(tzinfo=timezone.utc)
+    if total >= goal:
+        await db.group_challenges.update_one(
+            {"id": g["id"]}, {"$set": {"status": "won", "finished_at": now}}
+        )
+        g["status"] = "won"
+        # award XP to all members
+        members = await db.group_challenge_members.find({"challenge_id": g["id"]}, {"_id": 0}).to_list(200)
+        for m in members:
+            uid = m["user_id"]
+            await db.users.update_one({"id": uid}, {"$inc": {"xp_total": 400}})
+            await db.user_achievements.update_one(
+                {"user_id": uid, "achievement_id": "team_player"},
+                {"$setOnInsert": {"user_id": uid, "achievement_id": "team_player", "unlocked_at": now}},
+                upsert=True,
+            )
+            asyncio.create_task(create_notification(
+                uid, "group_won",
+                f"🏆 Meta de grupo conquistada!",
+                f"Vocês bateram a meta de {goal // 1000}L em '{g['name']}'! +400 XP",
+                {"group_id": g["id"]},
+            ))
+    elif now >= ends_at:
+        await db.group_challenges.update_one(
+            {"id": g["id"]}, {"$set": {"status": "lost", "finished_at": now}}
+        )
+        g["status"] = "lost"
+        members = await db.group_challenge_members.find({"challenge_id": g["id"]}, {"_id": 0}).to_list(200)
+        for m in members:
+            asyncio.create_task(create_notification(
+                m["user_id"], "group_lost",
+                "Desafio encerrado",
+                f"O grupo '{g['name']}' fechou em {int((total / goal) * 100)}%. Bora pro próximo? 💪",
+                {"group_id": g["id"]},
+            ))
+    return g
+
+
+@api.post("/groups/create")
+async def groups_create(payload: GroupCreateIn, user: dict = Depends(get_current_user)):
+    member_ids = list({*payload.member_ids, user["id"]})
+    members_users = await db.users.find({"id": {"$in": member_ids}}, {"_id": 0}).to_list(length=50)
+    if len(members_users) < 1:
+        raise HTTPException(status_code=400, detail="Membros inválidos")
+    # Goal = sum of daily goals * duration
+    goal_total = sum(u.get("daily_goal_ml", 2000) for u in members_users) * payload.duration_days
+    now = datetime.now(timezone.utc)
+    ends = now + timedelta(days=payload.duration_days)
+    # Unique invite code
+    for _ in range(8):
+        code = gen_invite_code()
+        if not await db.group_challenges.find_one({"invite_code": code}):
+            break
+    else:
+        code = gen_invite_code() + str(uuid.uuid4().hex[:2]).upper()
+    g_id = str(uuid.uuid4())
+    g_doc = {
+        "id": g_id,
+        "name": payload.name.strip(),
+        "creator_id": user["id"],
+        "goal_total_ml": goal_total,
+        "duration_days": payload.duration_days,
+        "started_at": now,
+        "ends_at": ends,
+        "status": "active",
+        "current_total_ml": 0,
+        "invite_code": code,
+        "created_at": now,
+    }
+    await db.group_challenges.insert_one(g_doc)
+    for uid in member_ids:
+        await db.group_challenge_members.insert_one({
+            "id": str(uuid.uuid4()),
+            "challenge_id": g_id,
+            "user_id": uid,
+            "joined_at": now,
+            "total_ml_contributed": 0,
+        })
+        if uid != user["id"]:
+            asyncio.create_task(create_notification(
+                uid, "group_invite",
+                f"💪 {user['name']} criou um desafio em grupo!",
+                f"Junte-se ao '{payload.name}' — meta de {goal_total // 1000}L em {payload.duration_days} dias.",
+                {"group_id": g_id},
+            ))
+    return await serialize_group(g_doc, user["id"])
+
+
+@api.post("/groups/join")
+async def groups_join(payload: GroupJoinIn, user: dict = Depends(get_current_user)):
+    g = await db.group_challenges.find_one(
+        {"invite_code": payload.invite_code.upper(), "status": "active"}, {"_id": 0}
+    )
+    if not g:
+        raise HTTPException(status_code=404, detail="Código inválido ou desafio encerrado")
+    existing = await db.group_challenge_members.find_one(
+        {"challenge_id": g["id"], "user_id": user["id"]}, {"_id": 0}
+    )
+    if existing:
+        return await serialize_group(g, user["id"])
+    now = datetime.now(timezone.utc)
+    await db.group_challenge_members.insert_one({
+        "id": str(uuid.uuid4()),
+        "challenge_id": g["id"],
+        "user_id": user["id"],
+        "joined_at": now,
+        "total_ml_contributed": 0,
+    })
+    # Notify creator
+    asyncio.create_task(create_notification(
+        g["creator_id"], "group_member_joined",
+        f"🎉 {user['name']} entrou no grupo!",
+        f"Mais um aliado em '{g['name']}'.",
+        {"group_id": g["id"]},
+    ))
+    return await serialize_group(g, user["id"])
+
+
+@api.get("/groups/mine")
+async def groups_mine(user: dict = Depends(get_current_user)):
+    rows = await db.group_challenge_members.find(
+        {"user_id": user["id"]}, {"_id": 0}
+    ).to_list(length=50)
+    out = []
+    for r in rows:
+        g = await db.group_challenges.find_one({"id": r["challenge_id"]}, {"_id": 0})
+        if g:
+            g = await maybe_finalize_group(g)
+            out.append(await serialize_group(g, user["id"]))
+    out.sort(key=lambda x: 0 if x["status"] == "active" else 1)
+    return {"groups": out}
+
+
+@api.get("/groups/{group_id}")
+async def groups_detail(group_id: str, user: dict = Depends(get_current_user)):
+    g = await db.group_challenges.find_one({"id": group_id}, {"_id": 0})
+    if not g:
+        raise HTTPException(status_code=404, detail="Grupo não encontrado")
+    member = await db.group_challenge_members.find_one(
+        {"challenge_id": group_id, "user_id": user["id"]}, {"_id": 0}
+    )
+    if not member:
+        raise HTTPException(status_code=403, detail="Você não faz parte deste grupo")
+    g = await maybe_finalize_group(g)
+    return await serialize_group(g, user["id"])
+
+
+@api.delete("/groups/{group_id}/leave")
+async def groups_leave(group_id: str, user: dict = Depends(get_current_user)):
+    g = await db.group_challenges.find_one({"id": group_id}, {"_id": 0})
+    if not g:
+        raise HTTPException(status_code=404, detail="Grupo não encontrado")
+    if g["creator_id"] == user["id"]:
+        # Cancel for everyone
+        await db.group_challenges.update_one(
+            {"id": group_id}, {"$set": {"status": "cancelled", "finished_at": datetime.now(timezone.utc)}}
+        )
+        return {"ok": True, "cancelled": True}
+    await db.group_challenge_members.delete_one(
+        {"challenge_id": group_id, "user_id": user["id"]}
+    )
+    return {"ok": True, "left": True}
+
+
+@api.get("/groups/{group_id}/feed")
+async def groups_feed(group_id: str, user: dict = Depends(get_current_user)):
+    member = await db.group_challenge_members.find_one(
+        {"challenge_id": group_id, "user_id": user["id"]}, {"_id": 0}
+    )
+    if not member:
+        raise HTTPException(status_code=403, detail="Sem acesso")
+    events = await db.group_challenge_events.find(
+        {"group_id": group_id}, {"_id": 0}
+    ).sort("created_at", -1).to_list(length=50)
+    return {"events": events}
+
+
+async def credit_water_to_active_groups(user: dict, amount_ml: int, log_ts: datetime):
+    """Distribute ml across all active groups the user belongs to."""
+    rows = await db.group_challenge_members.find(
+        {"user_id": user["id"]}, {"_id": 0}
+    ).to_list(length=20)
+    for r in rows:
+        g = await db.group_challenges.find_one(
+            {"id": r["challenge_id"], "status": "active"}, {"_id": 0}
+        )
+        if not g:
+            continue
+        # Only count if log within started..ends
+        ends = g["ends_at"]
+        if ends.tzinfo is None:
+            ends = ends.replace(tzinfo=timezone.utc)
+        if log_ts > ends:
+            continue
+        prev_total = g.get("current_total_ml", 0)
+        new_total = prev_total + amount_ml
+        goal = g.get("goal_total_ml", 1)
+        await db.group_challenge_members.update_one(
+            {"challenge_id": g["id"], "user_id": user["id"]},
+            {"$inc": {"total_ml_contributed": amount_ml}},
+        )
+        await db.group_challenges.update_one(
+            {"id": g["id"]}, {"$inc": {"current_total_ml": amount_ml}}
+        )
+        await db.group_challenge_events.insert_one({
+            "id": str(uuid.uuid4()),
+            "group_id": g["id"],
+            "user_id": user["id"],
+            "user_name": user.get("name"),
+            "type": "log",
+            "amount_ml": amount_ml,
+            "message": f"{user.get('name')} bebeu {amount_ml}ml",
+            "created_at": log_ts,
+        })
+        # Milestones
+        prev_pct = int((prev_total / goal) * 100) if goal else 0
+        new_pct = int((new_total / goal) * 100) if goal else 0
+        for milestone in (50, 80, 100):
+            if prev_pct < milestone <= new_pct:
+                members = await db.group_challenge_members.find(
+                    {"challenge_id": g["id"]}, {"_id": 0}
+                ).to_list(50)
+                if milestone == 100:
+                    g["current_total_ml"] = new_total
+                    await maybe_finalize_group(g)
+                else:
+                    for m in members:
+                        asyncio.create_task(create_notification(
+                            m["user_id"], "group_milestone",
+                            f"🎯 {milestone}%!",
+                            f"O grupo '{g['name']}' passou dos {milestone}% da meta!",
+                            {"group_id": g["id"]},
+                        ))
+
+
+
 @api.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket, token: str = Query(...)):
     try:
@@ -2153,8 +2725,13 @@ async def on_startup():
     await db.duels.create_index([("opponent_id", 1), ("status", 1)])
     await db.notifications.create_index([("user_id", 1), ("created_at", -1)])
     await db.push_tokens.create_index("user_id", unique=True)
+    await db.group_challenges.create_index("invite_code", unique=True)
+    await db.group_challenges.create_index([("status", 1), ("ends_at", 1)])
+    await db.group_challenge_members.create_index([("user_id", 1)])
+    await db.group_challenge_members.create_index([("challenge_id", 1), ("user_id", 1)], unique=True)
+    await db.group_challenge_events.create_index([("group_id", 1), ("created_at", -1)])
     asyncio.create_task(smart_push_loop())
-    logger.info("HydroQuest API ready (Phase 4)")
+    logger.info("HydroQuest API ready (Phase 5)")
 
 
 @app.on_event("shutdown")

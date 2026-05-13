@@ -13,6 +13,9 @@ import { useAuth } from "../../src/AuthContext";
 import { api } from "../../src/api";
 import { useWS } from "../../src/ws";
 import { FONTS } from "../../src/theme";
+import GroupCard from "../../src/components/GroupCard";
+import type { GroupSummary } from "../../src/components/GroupCard";
+import JoinGroupModal from "../../src/components/JoinGroupModal";
 
 type RankingMember = {
   id: string; name: string; username: string; level: number;
@@ -91,6 +94,7 @@ export default function Friends() {
   const { c } = useTheme();
   const { user } = useAuth();
   const router = useRouter();
+  const [mode, setMode] = useState<"friends" | "groups">("friends");
   const [tab, setTab] = useState<Tab>("today");
   const [ranking, setRanking] = useState<RankingMember[]>([]);
   const [pending, setPending] = useState<any[]>([]);
@@ -101,30 +105,37 @@ export default function Friends() {
   const [refreshing, setRefreshing] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
   const [duelOpen, setDuelOpen] = useState(false);
+  const [groups, setGroups] = useState<GroupSummary[]>([]);
+  const [joinOpen, setJoinOpen] = useState(false);
 
   const period = tab === "today" ? "today" : tab === "week" ? "week" : "alltime";
 
   const load = useCallback(async () => {
     try {
-      const [rk, pn] = await Promise.all([
-        api<{ ranking: RankingMember[] }>(`/ranking?period=${period}`),
-        api<{ pending: any[] }>(`/friends/pending`),
-      ]);
-      setRanking(rk.ranking);
-      setPending(pn.pending);
-      if (tab === "duels") {
-        const [a, p, h] = await Promise.all([
-          api<{ duels: DuelView[] }>("/duels/active"),
-          api<{ duels: DuelView[] }>("/duels/pending"),
-          api<{ duels: DuelView[]; wins: number; losses: number }>("/duels/history"),
+      if (mode === "friends") {
+        const [rk, pn] = await Promise.all([
+          api<{ ranking: RankingMember[] }>(`/ranking?period=${period}`),
+          api<{ pending: any[] }>(`/friends/pending`),
         ]);
-        setActiveDuels(a.duels);
-        setPendingDuels(p.duels);
-        setDuelHistory(h.duels);
-        setDuelStats({ wins: h.wins, losses: h.losses });
+        setRanking(rk.ranking);
+        setPending(pn.pending);
+        if (tab === "duels") {
+          const [a, p, h] = await Promise.all([
+            api<{ duels: DuelView[] }>("/duels/active"),
+            api<{ duels: DuelView[] }>("/duels/pending"),
+            api<{ duels: DuelView[]; wins: number; losses: number }>("/duels/history"),
+          ]);
+          setActiveDuels(a.duels);
+          setPendingDuels(p.duels);
+          setDuelHistory(h.duels);
+          setDuelStats({ wins: h.wins, losses: h.losses });
+        }
+      } else {
+        const r = await api<{ groups: GroupSummary[] }>("/groups/mine");
+        setGroups(r.groups);
       }
     } catch {}
-  }, [period, tab]);
+  }, [period, tab, mode]);
 
   useFocusEffect(useCallback(() => { load(); }, [load]));
   useEffect(() => { load(); }, [load]);
@@ -179,17 +190,78 @@ export default function Friends() {
       >
         {/* Header */}
         <View style={styles.header}>
-          <Text style={[styles.title, { color: c.text }]}>Amigos 👥</Text>
-          <TouchableOpacity
-            testID="add-friend-btn"
-            style={[styles.addBtn, { backgroundColor: c.brand.blue }]}
-            onPress={() => setAddOpen(true)}
-          >
-            <Ionicons name="person-add" size={16} color="#fff" />
-            <Text style={styles.addBtnText}>Adicionar</Text>
-          </TouchableOpacity>
+          <Text style={[styles.title, { color: c.text }]}>{mode === "friends" ? "Amigos 👥" : "Grupos 💪"}</Text>
+          {mode === "friends" ? (
+            <TouchableOpacity
+              testID="add-friend-btn"
+              style={[styles.addBtn, { backgroundColor: c.brand.blue }]}
+              onPress={() => setAddOpen(true)}
+            >
+              <Ionicons name="person-add" size={16} color="#fff" />
+              <Text style={styles.addBtnText}>Adicionar</Text>
+            </TouchableOpacity>
+          ) : (
+            <View style={{ flexDirection: "row", gap: 6 }}>
+              <TouchableOpacity
+                testID="join-group-btn"
+                style={[styles.addBtn, { backgroundColor: c.brand.blue }]}
+                onPress={() => setJoinOpen(true)}
+              >
+                <Ionicons name="enter-outline" size={16} color="#fff" />
+                <Text style={styles.addBtnText}>Código</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                testID="create-group-btn"
+                style={[styles.addBtn, { backgroundColor: c.brand.primary }]}
+                onPress={() => router.push("/group/create" as any)}
+              >
+                <Ionicons name="add" size={18} color="#fff" />
+                <Text style={styles.addBtnText}>Criar</Text>
+              </TouchableOpacity>
+            </View>
+          )}
         </View>
 
+        {/* Mode toggle */}
+        <View style={[styles.modeRow, { backgroundColor: c.card, borderColor: c.border }]}>
+          {(["friends", "groups"] as const).map((m) => (
+            <TouchableOpacity
+              key={m}
+              testID={`mode-${m}`}
+              onPress={() => setMode(m)}
+              style={[styles.modeBtn, mode === m && { backgroundColor: c.brand.primary }]}
+            >
+              <Text style={[styles.modeText, { color: mode === m ? "#fff" : c.textMuted }]}>
+                {m === "friends" ? "Amigos" : "Grupos"}
+              </Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+
+        {mode === "groups" ? (
+          <>
+            {groups.length === 0 ? (
+              <View style={styles.empty}>
+                <Text style={[styles.emptyTitle, { color: c.text }]}>Sem grupos ainda</Text>
+                <Text style={[styles.emptyText, { color: c.textMuted }]}>
+                  Crie um desafio em grupo ou entre com um código de convite.{"\n"}Vocês contribuem juntos para uma meta coletiva 💪
+                </Text>
+                <TouchableOpacity
+                  testID="cta-create-group"
+                  onPress={() => router.push("/group/create" as any)}
+                  style={[styles.bigBtn, { backgroundColor: c.brand.primary, marginTop: 16, alignSelf: "stretch" }]}
+                >
+                  <Text style={styles.bigBtnText}>+ Criar desafio</Text>
+                </TouchableOpacity>
+              </View>
+            ) : (
+              groups.map((g) => <GroupCard key={g.id} g={g} onPress={() => router.push(`/group/${g.id}` as any)} />)
+            )}
+          </>
+        ) : null}
+
+        {mode === "friends" ? (
+          <>
         {/* Pending Requests */}
         {pending.length > 0 ? (
           <View style={styles.section} testID="friend-requests">
@@ -283,10 +355,13 @@ export default function Friends() {
             onCreate={() => setDuelOpen(true)}
           />
         )}
+        </>
+        ) : null}
       </ScrollView>
 
       <AddFriendModal open={addOpen} onClose={() => setAddOpen(false)} c={c} myUsername={user?.username || ""} onAdded={load} />
       <CreateDuelModal open={duelOpen} onClose={() => setDuelOpen(false)} c={c} onCreated={load} />
+      <JoinGroupModal open={joinOpen} onClose={() => setJoinOpen(false)} onJoined={load} />
     </SafeAreaView>
   );
 }
@@ -553,6 +628,9 @@ const styles = StyleSheet.create({
   title: { flex: 1, fontSize: 28, fontFamily: FONTS.black, letterSpacing: -0.3 },
   addBtn: { flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 14, paddingVertical: 9, borderRadius: 999 },
   addBtnText: { color: "#fff", fontFamily: FONTS.bold, fontSize: 13 },
+  modeRow: { flexDirection: "row", borderRadius: 14, borderWidth: 1, padding: 4, marginBottom: 16 },
+  modeBtn: { flex: 1, paddingVertical: 12, borderRadius: 10, alignItems: "center" },
+  modeText: { fontFamily: FONTS.bold, fontSize: 13 },
   section: { marginBottom: 16 },
   sectionTitle: { fontSize: 15, fontFamily: FONTS.bold, marginBottom: 8 },
   pendingCard: { flexDirection: "row", alignItems: "center", padding: 12, borderRadius: 14, borderWidth: 1, gap: 10, marginBottom: 8 },

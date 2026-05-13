@@ -117,6 +117,8 @@ export default function Settings() {
 
         <Text style={[styles.section, { color: c.textMuted, marginTop: 24 }]}>APARÊNCIA</Text>
         <Row c={c} icon={mode === "dark" ? "moon" : "sunny"} label={`Tema: ${mode === "dark" ? "Escuro" : "Claro"}`} onPress={toggle} />
+        <Row c={c} icon="color-palette" label="Tema de cor" sub="Verde, Azul, Roxo ou Dourado" onPress={() => router.push("/themes" as any)} testID="open-themes" />
+        <Row c={c} icon="happy" label="Avatar" sub="Personalize seu personagem" onPress={() => router.push("/avatars" as any)} testID="open-avatars" />
 
         <Text style={[styles.section, { color: c.textMuted, marginTop: 24 }]}>MINHA CONTA</Text>
         <Row c={c} icon="at" label={`@${user.username}`} sub="Seu código único" />
