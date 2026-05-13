@@ -11,6 +11,7 @@ import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { StatusBar } from "expo-status-bar";
 import { View, ActivityIndicator, StyleSheet } from "react-native";
 import { useEffect } from "react";
+import { Ionicons } from "@expo/vector-icons";
 import { AuthProvider, useAuth } from "../src/AuthContext";
 import { ThemeProvider, useTheme } from "../src/ThemeContext";
 import { RewardsProvider } from "../src/RewardsContext";
@@ -54,12 +55,16 @@ function RootStack() {
 }
 
 export default function RootLayout() {
-  // Load fonts in background — don't block UI rendering
+  // Load fonts in background — don't block UI rendering.
+  // We explicitly load Ionicons.font here because some Android devices
+  // (especially Expo Go on Samsung One UI) fail to lazy-load the icon
+  // font, leaving icons invisible across the whole app.
   useFonts({
     Nunito_400Regular,
     Nunito_600SemiBold,
     Nunito_700Bold,
     Nunito_900Black,
+    ...Ionicons.font,
   });
 
   return (
