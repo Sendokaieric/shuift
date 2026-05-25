@@ -135,7 +135,7 @@ export default function WrappedModal({ open, onClose }: Props) {
           <TouchableOpacity
             testID="wrapped-share"
             style={styles.shareBtn}
-            onPress={() => captureAndShare(shotRef, "hydroquest_wrapped.png")}
+            onPress={() => captureAndShare(shotRef, "shuift_wrapped.png")}
           >
             <Text style={styles.shareText}>📤 Compartilhar minha semana</Text>
           </TouchableOpacity>

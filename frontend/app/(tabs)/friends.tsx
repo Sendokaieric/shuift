@@ -501,7 +501,7 @@ function AddFriendModal({ open, onClose, c, myUsername, onAdded }: any) {
 
   const shareCode = async () => {
     try {
-      await Share.share({ message: `Adiciona @${myUsername} no HydroQuest! 💧` });
+      await Share.share({ message: `Adiciona @${myUsername} no Shuift! 💧` });
     } catch {}
   };
 
@@ -556,7 +556,7 @@ function AddFriendModal({ open, onClose, c, myUsername, onAdded }: any) {
             ) : (
               <View style={{ alignItems: "center", paddingVertical: 12 }}>
                 <View style={{ backgroundColor: "#fff", padding: 16, borderRadius: 16 }}>
-                  <QRCode value={`hydroquest:${myUsername}`} size={180} />
+                  <QRCode value={`shuift:${myUsername}`} size={180} />
                 </View>
                 <Text style={[styles.codeText, { color: c.text, marginTop: 16 }]}>@{myUsername}</Text>
                 <TouchableOpacity testID="share-code" onPress={shareCode} style={[styles.bigBtn, { backgroundColor: c.brand.primary, marginTop: 16, alignSelf: "stretch" }]}>

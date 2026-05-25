@@ -100,7 +100,7 @@ export default function AchievementUnlockModal({ achievement, onClose }: Props) 
               <Pressable
                 testID="achievement-share"
                 style={[styles.btn, { backgroundColor: rarityColor }]}
-                onPress={() => captureAndShare(shotRef, "hydroquest_ach.png")}
+                onPress={() => captureAndShare(shotRef, "shuift_ach.png")}
               >
                 <Text style={[styles.btnText, { color: "#fff" }]}>📤 Compartilhar</Text>
               </Pressable>

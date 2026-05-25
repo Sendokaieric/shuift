@@ -1,16 +1,16 @@
 {
   "expo": {
-    "name": "HydroQuest",
-    "slug": "hydroquest",
+    "name": "Shuift",
+    "slug": "shuift",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
-    "scheme": "hydroquest",
+    "scheme": "shuift",
     "userInterfaceStyle": "automatic",
     "newArchEnabled": true,
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "app.hydroquest",
+      "bundleIdentifier": "app.shuift",
       "infoPlist": {
         "NSLocationWhenInUseUsageDescription": "Ajustar sua meta diária pelo clima local",
         "NSCameraUsageDescription": "Ler QR codes de amigos",
@@ -18,10 +18,10 @@
       }
     },
     "android": {
-      "package": "app.hydroquest",
+      "package": "app.shuift",
       "adaptiveIcon": {
         "foregroundImage": "./assets/images/adaptive-icon.png",
-        "backgroundColor": "#000"
+        "backgroundColor": "#000000"
       },
       "edgeToEdgeEnabled": true,
       "permissions": [
@@ -42,16 +42,21 @@
       [
         "expo-splash-screen",
         {
-          "image": "./assets/images/splash-icon.png",
-          "imageWidth": 200,
+          "image": "./assets/images/adaptive-icon.png",
+          "imageWidth": 220,
           "resizeMode": "contain",
-          "backgroundColor": "#000"
+          "backgroundColor": "#000000"
         }
       ],
       "expo-secure-store"
     ],
     "experiments": {
       "typedRoutes": true
+    },
+    "extra": {
+      "eas": {
+        "projectId": "00000000-0000-0000-0000-000000000000"
+      }
     }
   }
 }

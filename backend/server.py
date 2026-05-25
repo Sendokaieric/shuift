@@ -31,12 +31,12 @@ ACCESS_TOKEN_DAYS = 30
 client = AsyncIOMotorClient(MONGO_URL)
 db = client[DB_NAME]
 
-app = FastAPI(title="HydroQuest API")
+app = FastAPI(title="Shuift API")
 api = APIRouter(prefix="/api")
 security = HTTPBearer(auto_error=False)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
-logger = logging.getLogger("hydroquest")
+logger = logging.getLogger("shuift")
 
 
 # ---------- Helpers ----------
@@ -644,7 +644,7 @@ async def league_with_bots(user: dict):
 # ---------- Routes ----------
 @api.get("/")
 async def root():
-    return {"message": "HydroQuest API", "version": "2.0"}
+    return {"message": "Shuift API", "version": "2.0"}
 
 
 # ----- Auth -----
@@ -1695,11 +1695,11 @@ PUSH_MSGS = {
     "default": {
         "funny": [
             ("Ei!", "Seu personagem tá ressecando! 🥵"),
-            ("HydroQuest", "Água não vai beber sozinha, vai? 💧"),
+            ("Shuift", "Água não vai beber sozinha, vai? 💧"),
             ("Psiu", "Tá com sede e nem sabe! Bebe água. 😌"),
             ("Lembrete", "Seus rins agradecem por antecipação 🙏"),
             ("Aviso", "Você sabia que café não conta? Vai beber água!"),
-            ("HydroQuest", "Hora de dar uma de sereia e beber água! 🧜"),
+            ("Shuift", "Hora de dar uma de sereia e beber água! 🧜"),
         ],
         "motivational": [
             ("Você consegue!", "Cada gole te aproxima da meta 💪"),
@@ -1709,7 +1709,7 @@ PUSH_MSGS = {
         "direct": [
             ("Hora da água", "Beba 1 copo agora."),
             ("Lembrete", "Hidrate-se."),
-            ("HydroQuest", "Registre seu próximo copo de água."),
+            ("Shuift", "Registre seu próximo copo de água."),
         ],
     },
     "streak_risk": [
@@ -2083,7 +2083,7 @@ async def export_me(user: dict = Depends(get_current_user)):
     return StreamingResponse(
         iter([buf.getvalue()]),
         media_type="text/csv",
-        headers={"Content-Disposition": f'attachment; filename="hydroquest_{user["username"]}.csv"'},
+        headers={"Content-Disposition": f'attachment; filename="shuift_{user["username"]}.csv"'},
     )
 
 
@@ -2731,7 +2731,7 @@ async def on_startup():
     await db.group_challenge_members.create_index([("challenge_id", 1), ("user_id", 1)], unique=True)
     await db.group_challenge_events.create_index([("group_id", 1), ("created_at", -1)])
     asyncio.create_task(smart_push_loop())
-    logger.info("HydroQuest API ready (Phase 5)")
+    logger.info("Shuift API ready (Phase 5)")
 
 
 @app.on_event("shutdown")

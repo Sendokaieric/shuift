@@ -59,7 +59,7 @@ export default function Login() {
           <View style={styles.logoWrap}>
             <AnimatedLogo size={90} />
           </View>
-          <Text style={[styles.title, { color: c.text }]}>HydroQuest</Text>
+          <Text style={[styles.title, { color: c.text }]}>Shuift</Text>
           <Text style={[styles.subtitle, { color: c.textMuted }]}>
             Beba água. Suba de nível. 💧
           </Text>

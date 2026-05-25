@@ -28,8 +28,8 @@ type ThemeContextType = {
 };
 
 const ThemeContext = createContext<ThemeContextType | null>(null);
-const KEY_MODE = "hydroquest_theme";
-const KEY_COLOR = "hydroquest_color_theme";
+const KEY_MODE = "shuift_theme";
+const KEY_COLOR = "shuift_color_theme";
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const [mode, setModeState] = useState<ThemeMode>("dark");

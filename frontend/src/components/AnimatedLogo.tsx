@@ -1,6 +1,5 @@
 import React, { useEffect } from "react";
-import { View, StyleSheet } from "react-native";
-import { LinearGradient } from "expo-linear-gradient";
+import { View, StyleSheet, Image } from "react-native";
 import Animated, {
   useSharedValue,
   useAnimatedStyle,
@@ -11,6 +10,11 @@ import Animated, {
 } from "react-native-reanimated";
 import { COLORS } from "../theme";
 
+/**
+ * Shuift brand mark: animated rings + the official drop/arrow icon.
+ * Uses the PNG asset (icon transparent) so the Samsung font-loading bug
+ * doesn't affect logo rendering.
+ */
 export default function AnimatedLogo({ size = 110 }: { size?: number }) {
   const scale = useSharedValue(1);
   const wave = useSharedValue(0);
@@ -27,7 +31,7 @@ export default function AnimatedLogo({ size = 110 }: { size?: number }) {
     wave.value = withRepeat(withTiming(1, { duration: 2400, easing: Easing.linear }), -1, false);
   }, [scale, wave]);
 
-  const dropStyle = useAnimatedStyle(() => ({ transform: [{ scale: scale.value }] }));
+  const iconStyle = useAnimatedStyle(() => ({ transform: [{ scale: scale.value }] }));
   const waveStyle = useAnimatedStyle(() => ({
     opacity: 0.6 - wave.value * 0.6,
     transform: [{ scale: 1 + wave.value * 0.8 }],
@@ -63,12 +67,12 @@ export default function AnimatedLogo({ size = 110 }: { size?: number }) {
           },
         ]}
       />
-      <Animated.View style={[dropStyle, { width: size, height: size * 1.2 }]}>
-        <LinearGradient
-          colors={[COLORS.brand.blue, COLORS.brand.cyan]}
-          start={{ x: 0, y: 0 }}
-          end={{ x: 1, y: 1 }}
-          style={[styles.drop, { width: size, height: size * 1.2 }]}
+      <Animated.View style={[iconStyle, { width: size, height: size }]}>
+        <Image
+          source={require("../../assets/images/shuift-icon.png")}
+          style={{ width: size, height: size }}
+          resizeMode="contain"
+          accessibilityLabel="Shuift"
         />
       </Animated.View>
     </View>
@@ -83,12 +87,5 @@ const styles = StyleSheet.create({
   ring: {
     position: "absolute",
     borderWidth: 2,
-  },
-  drop: {
-    borderTopLeftRadius: 999,
-    borderTopRightRadius: 20,
-    borderBottomLeftRadius: 999,
-    borderBottomRightRadius: 999,
-    transform: [{ rotate: "-45deg" }],
   },
 });

@@ -2,7 +2,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as SecureStore from "expo-secure-store";
 import { Platform } from "react-native";
 
-const KEY = "hydroquest_token";
+const KEY = "shuift_token";
 
 export async function setToken(token: string) {
   if (Platform.OS === "web") {

@@ -27,7 +27,7 @@ export const ShareCardRef = React.forwardRef<any, Props>(
           end={{ x: 1, y: 1 }}
           style={styles.card}
         >
-          <Text style={styles.brand}>HydroQuest 💧</Text>
+          <Text style={styles.brand}>Shuift 💧</Text>
           {bigEmoji ? <Text style={styles.bigEmoji}>{bigEmoji}</Text> : null}
           <Text style={styles.title}>{title}</Text>
           {subtitle ? <Text style={styles.sub}>{subtitle}</Text> : null}
@@ -44,12 +44,12 @@ export const ShareCardRef = React.forwardRef<any, Props>(
 
 ShareCardRef.displayName = "ShareCardRef";
 
-export async function captureAndShare(viewRef: React.RefObject<any>, fileName = "hydroquest.png") {
+export async function captureAndShare(viewRef: React.RefObject<any>, fileName = "shuift.png") {
   try {
     const uri = await captureRef(viewRef, { format: "png", quality: 0.9 });
     const ok = await Sharing.isAvailableAsync();
     if (ok) {
-      await Sharing.shareAsync(uri, { mimeType: "image/png", dialogTitle: "HydroQuest", UTI: "public.png" });
+      await Sharing.shareAsync(uri, { mimeType: "image/png", dialogTitle: "Shuift", UTI: "public.png" });
     } else if (Platform.OS === "web") {
       // fallback for web preview
       const a = document.createElement("a");

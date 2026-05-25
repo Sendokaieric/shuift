@@ -42,12 +42,12 @@ export default function Settings() {
         const blob = await r.blob();
         const a = document.createElement("a");
         a.href = URL.createObjectURL(blob);
-        a.download = "hydroquest.csv";
+        a.download = "shuift.csv";
         a.click();
       } else {
         const res = await FileSystem.downloadAsync(
           url,
-          (FileSystem as any).cacheDirectory + "hydroquest.csv",
+          (FileSystem as any).cacheDirectory + "shuift.csv",
           { headers: { Authorization: `Bearer ${t}` } },
         );
         const ok = await Sharing.isAvailableAsync();
@@ -133,21 +133,21 @@ export default function Settings() {
         <Row
           c={c}
           icon="information-circle"
-          label="HydroQuest"
+          label="Shuift"
           sub={`Versão ${Constants.expoConfig?.version || "1.0.0"}`}
         />
         <Row
           c={c}
           icon="document-text"
           label="Termos de uso"
-          onPress={() => Linking.openURL("https://hydroquest.app/terms").catch(() => {})}
+          onPress={() => Linking.openURL("https://shuift.app/terms").catch(() => {})}
           testID="open-terms"
         />
         <Row
           c={c}
           icon="lock-closed"
           label="Política de privacidade"
-          onPress={() => Linking.openURL("https://hydroquest.app/privacy").catch(() => {})}
+          onPress={() => Linking.openURL("https://shuift.app/privacy").catch(() => {})}
           testID="open-privacy"
         />
         <Row
@@ -157,7 +157,7 @@ export default function Settings() {
           onPress={() => {
             const url = Platform.OS === "ios"
               ? "https://apps.apple.com/app/idXXXXXXXX"
-              : "https://play.google.com/store/apps/details?id=app.hydroquest";
+              : "https://play.google.com/store/apps/details?id=app.shuift";
             Linking.openURL(url).catch(() => {});
           }}
           testID="rate-app"
@@ -166,8 +166,8 @@ export default function Settings() {
           c={c}
           icon="mail"
           label="Contato / Suporte"
-          sub="suporte@hydroquest.app"
-          onPress={() => Linking.openURL("mailto:suporte@hydroquest.app").catch(() => {})}
+          sub="suporte@shuift.app"
+          onPress={() => Linking.openURL("mailto:suporte@shuift.app").catch(() => {})}
           testID="open-support"
         />
       </ScrollView>

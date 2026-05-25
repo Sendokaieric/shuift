@@ -83,7 +83,7 @@ export default function GroupDetailScreen() {
     if (!g) return;
     try {
       await Share.share({
-        message: `Entra no meu desafio de hidratação no HydroQuest! 💪\nCódigo: ${g.invite_code}\nMeta: ${(g.goal_total_ml / 1000).toFixed(1)}L em ${g.duration_days} dias`,
+        message: `Entra no meu desafio de hidratação no Shuift! 💪\nCódigo: ${g.invite_code}\nMeta: ${(g.goal_total_ml / 1000).toFixed(1)}L em ${g.duration_days} dias`,
       });
     } catch {}
   };

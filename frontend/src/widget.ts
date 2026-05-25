@@ -1,5 +1,5 @@
 /**
- * HydroQuest Home-Screen Widget (Phase 5 - Bloco 5B)
+ * Shuift Home-Screen Widget (Phase 5 - Bloco 5B)
  *
  * STATUS: CODE STUB ONLY
  *
@@ -51,7 +51,7 @@ export async function refreshWidget(state: WidgetState) {
   if (!lib) return;
   try {
     await lib.requestWidgetUpdate({
-      widgetName: "HydroQuestWidget",
+      widgetName: "ShuiftWidget",
       renderWidget: () => buildWidgetTree(state),
       widgetNotFound: () => {
         // no-op when widget is not on home screen

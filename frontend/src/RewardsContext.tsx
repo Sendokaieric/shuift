@@ -14,7 +14,7 @@ type Ctx = {
 };
 
 const RewardsContext = createContext<Ctx | null>(null);
-const WRAPPED_KEY = "hydroquest_wrapped_seen_week";
+const WRAPPED_KEY = "shuift_wrapped_seen_week";
 
 export function RewardsProvider({ children }: { children: React.ReactNode }) {
   const [achQueue, setAchQueue] = useState<Achievement[]>([]);
